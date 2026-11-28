@@ -34,6 +34,7 @@ from cos.services.orchestrator import (
     list_pending_approvals,
     list_projects,
     list_tasks,
+    prepare_task,
     register_project,
     transition_task,
 )
@@ -285,6 +286,18 @@ def post_task(payload: TaskCreate, session: Session = Depends(get_session)) -> d
         required_role=payload.required_role,
         requires_approval=payload.requires_approval,
     )
+    # The dashboard uses a deliberately short flow: new tasks are ready to schedule.
+    task = prepare_task(session, task.id)
+    return {"id": task.id, "status": task.status}
+
+
+@app.post("/tasks/{task_id}/prepare")
+def post_prepare(task_id: str, session: Session = Depends(get_session)) -> dict:
+    """Compressed Inbox/Planned -> Ready action used by the simplified console."""
+    try:
+        task = prepare_task(session, task_id)
+    except OrchestrationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"id": task.id, "status": task.status}
 
 

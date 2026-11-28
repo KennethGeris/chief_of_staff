@@ -40,7 +40,7 @@ uv run cos ui
 
 ## Dashboard orchestration
 
-`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. Its `Orchestrate` bar can create tasks, run a PM cycle, schedule ready tasks, store memory notes and request approvals. Approvals are decided inline by a human; task status controls only offer valid transitions from `task_machine`. These actions call the same JSON endpoints as the CLI. Live agent execution still requires a host Herdr pane and `cos monitor --once`.
+`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. The simplified flow is **Create task → Schedule → Review → Done**: newly created tasks go straight to Ready, the PM cycle is hidden from the screen, and each task row has at most one contextual action. `Orchestrate` also stores memory notes and requests approvals; approvals are decided inline by a human. Results are persisted across the 30-second auto-refresh so they are never silently lost. These actions call the same JSON endpoints as the CLI. Live agent execution still requires a host Herdr pane and `cos monitor --once`.
 
 ## Guardrails
 

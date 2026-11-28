@@ -136,11 +136,12 @@ Start with `uv run cos ui` (or `uvicorn cos.main:app`). All endpoints are local-
 | GET | `/projects` | Registered projects |
 | POST | `/projects` | Register a local directory (same behavior as `cos project add`) |
 | GET | `/tasks` | Optional `project_id`, `status` filters |
-| POST | `/tasks` | Create an inbox task |
+| POST | `/tasks` | Create a task and move it straight to Ready (dashboard flow) |
+| POST | `/tasks/{id}/prepare` | Compressed Inbox/Planned → Ready action used by the simplified console |
 | POST | `/tasks/{id}/dependencies` | Add a blocking dependency |
 | POST | `/tasks/{id}/transition` | Direct state transition (state machine enforced) |
 | GET | `/events?limit=50` | Recent audit events |
-| POST | `/pm/cycle` | Run PM triage (optional agent planning and scheduling) |
+| POST | `/pm/cycle` | Run PM triage; retained for CLI/API, hidden in the dashboard |
 | POST | `/schedule` | Dependency/capacity-aware assignment |
 | GET | `/memory?scope=&scope_id=&key=` | Read memory entries |
 | POST | `/memory` | Upsert a memory entry |
@@ -156,6 +157,9 @@ Example:
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/pm/cycle `
   -ContentType application/json -Body '{"project_id":"PROJECT-0001","schedule":true}'
+
+# Dashboard flow: POST /schedule returns {"scheduled":["TASK-0001"]}.
+# An empty list means there were no Ready tasks to assign.
 ```
 
 ## Isolation plans

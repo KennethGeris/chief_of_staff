@@ -19,7 +19,6 @@ from cos.db.models import (
     TaskRun,
 )
 from cos.domain.enums import TaskStatus
-from cos.domain.task_machine import ALLOWED_TRANSITIONS
 
 _CSS = """
 :root { color-scheme:dark; --bg:#0f141b; --side:#0b1016; --panel:#171e28;
@@ -131,6 +130,15 @@ function notify(message, ok) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast.className = 'toast'; }, 4000);
 }
+try {
+  const saved = sessionStorage.getItem('cosToast');
+  if (saved) {
+    const item = JSON.parse(saved);
+    notify(item.message, item.ok);
+    sessionStorage.removeItem('cosToast');
+  }
+} catch (_) {}
+
 document.querySelectorAll('form[data-url]').forEach((form) => {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -157,8 +165,19 @@ document.querySelectorAll('form[data-url]').forEach((form) => {
       let body;
       try { body = await response.json(); } catch (_) { body = { detail: await response.text() }; }
       if (!response.ok) throw new Error(body.detail || 'Request failed');
-      notify('Done. Refreshing…', true);
-      setTimeout(() => location.reload(), 350);
+      let message = 'Done. Refreshing…';
+      if (Array.isArray(body.scheduled)) {
+        message = body.scheduled.length
+          ? `Scheduled ${body.scheduled.length} task(s): ${body.scheduled.join(', ')}`
+          : 'No ready tasks to schedule.';
+      } else if (body.id) {
+        message = `${body.id} ${body.status ? `is ${body.status}` : 'saved'}.`;
+      } else if (body.status) {
+        message = `Now ${body.status}.`;
+      }
+      notify(message, true);
+      try { sessionStorage.setItem('cosToast', JSON.stringify({ message, ok: true })); } catch (_) {}
+      setTimeout(() => location.reload(), 150);
     } catch (error) {
       notify(error.message || 'Request failed', false);
       if (button) button.disabled = false;
@@ -224,12 +243,47 @@ def _counts(tasks: list[Task]) -> dict[str, int]:
     return counts
 
 
+# The dashboard deliberately shows a short, human-readable lifecycle. The
+# underlying state machine is unchanged; these are just presentation labels.
+_STATUS_LABELS: dict[str, str] = {
+    "inbox": "Queued",
+    "planned": "Queued",
+    "ready": "Ready",
+    "assigned": "Working",
+    "running": "Working",
+    "review": "Review",
+    "approval_required": "Approval",
+    "blocked": "Needs attention",
+    "failed": "Needs attention",
+    "completed": "Done",
+    "cancelled": "Cancelled",
+}
+
+# One contextual action per state. Everything else stays available in the API.
+_NEXT_ACTION: dict[str, tuple[str, str, str]] = {
+    "inbox": ("/prepare", "Ready", "Prepare"),
+    "planned": ("/prepare", None, "Prepare"),
+    "assigned": ("/transition", "running", "Start"),
+    "running": ("/transition", "review", "Review"),
+    "review": ("/transition", "completed", "Complete"),
+    "blocked": ("/transition", "ready", "Retry"),
+    "failed": ("/transition", "ready", "Retry"),
+    "approval_required": ("/transition", "running", "Resume"),
+}
+
+
 def _stats_line(counts: dict[str, int]) -> str:
-    keys = ("inbox", "planned", "ready", "assigned", "running", "review",
-            "approval_required", "blocked", "completed")
+    pairs = (
+        ("Ready", counts["ready"] + counts["inbox"] + counts["planned"]),
+        ("Working", counts["assigned"] + counts["running"]),
+        ("Review", counts["review"]),
+        ("Approval", counts["approval_required"]),
+        ("Needs attention", counts["blocked"] + counts["failed"]),
+        ("Done", counts["completed"]),
+    )
     return "".join(
-        f'<span class="stat">{_e(k.replace("_", " "))} <b>{counts[k]}</b></span>'
-        for k in keys
+        f'<span class="stat">{_e(label)} <b>{value}</b></span>'
+        for label, value in pairs
     )
 
 
@@ -243,10 +297,13 @@ def render_dashboard(session: Session, project_id: str | None = None) -> str:
     task_project = {t.id: t.project_id for t in all_tasks}
 
     agents = list(session.scalars(select(Agent).order_by(Agent.name)).all())
-    project_agents = [a for a in agents if a.project_id == selected.id] if selected else []
-    pm_name = next(
-        (a.name for a in agents if a.id == selected.manager_agent_id), None
-    ) if selected else None
+    # The PM remains a persistent internal role, but the simplified console
+    # presents only the specialists that execute work.
+    visible_agents = [a for a in agents if a.role != "pm"]
+    project_agents = (
+        [a for a in visible_agents if a.project_id == selected.id]
+        if selected else visible_agents
+    )
 
     approvals = list(
         session.scalars(
@@ -320,7 +377,6 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
         meta = f"""<div class="meta">
 <div><span>Status</span>{_pill(selected.status)}</div>
 <div><span>Slug</span><code>{_e(selected.slug)}</code></div>
-<div><span>PM agent</span>{_e(pm_name or 'none')}</div>
 <div><span>Workspace</span>{_e(selected.workspace_id or 'not attached')}</div>
 <div><span>Budget</span>{_e(budget.spent_runs if budget else 0)}/{_e(budget.max_runs if budget and budget.max_runs is not None else '∞')} runs</div>
 <div><span>Directory</span><code>{_e(selected.cwd)}</code></div>
@@ -355,10 +411,9 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
 {_hidden('project_id', selected.id)}{_hidden('actor', 'you')}
 <button type="submit" class="btn">Request</button>
 </form></details>"""
-        actions = f"""<section class="card"><h2>Orchestrate <span class="hint">deterministic core — no live agent needed</span></h2>
+        actions = f"""<section class="card"><h2>Orchestrate <span class="hint">Create task → Schedule → Review → Done</span></h2>
 <div class="actions">{project_form}
-{_action_form('/pm/cycle', 'Run PM cycle', [('project_id', selected.id, 'string'), ('use_agent', False, 'bool'), ('schedule', True, 'bool'), ('max_tasks', 8, 'int')], cls='btn good')}
-{_action_form('/schedule', 'Schedule ready', [('project_id', selected.id, 'string'), ('max_tasks', 4, 'int')], cls='btn')}
+{_action_form('/schedule', 'Schedule ready', [('project_id', selected.id, 'string'), ('max_tasks', 4, 'int')], cls='btn primary')}
 {memory_form}{approval_form}</div></section>"""
     else:
         meta = ""
@@ -377,11 +432,11 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
 </form></details></div></section>"""
         guide = """<section class="card"><h2>How orchestration works</h2>
 <ol class="steps">
-<li><b>Open a project</b> from the sidebar to see its board, agents and budget.</li>
-<li><b>Create a task</b>, or run the <b>PM cycle</b> to decompose a description into planned tasks.</li>
-<li><b>Schedule ready tasks</b> to assign runs to project-scoped agents.</li>
-<li><b>Watch runs</b> in the board and decide any <b>pending approvals</b> here.</li>
-<li><b>Review and advance</b> tasks with the per-row status control until completed.</li>
+<li><b>Open a project</b> from the sidebar to see its board and budget.</li>
+<li><b>Create a task</b> — it goes straight to <b>Ready</b>.</li>
+<li><b>Schedule ready</b> to assign work to project-scoped specialists.</li>
+<li><b>Review</b> the result and decide any <b>pending approvals</b> here.</li>
+<li><b>Complete</b> the task when it looks right.</li>
 </ol>
 <p class="muted" style="margin:12px 0 0">Live agent execution needs a Herdr pane. This screen drives the deterministic core; use <code>cos monitor --once</code> on the host to ingest agent results.</p>
 </section>"""
@@ -395,33 +450,33 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
 <div class="grid2">{project_cards}</div></section>"""
 
     board_headers = ["ID"] + (["Project"] if not selected else []) + [
-        "Title", "Status", "Priority", "Owner", "Next"
+        "Title", "Status", "Priority", "Owner", "Action"
     ]
     board_rows = []
     for task in tasks[:60]:
-        allowed = ALLOWED_TRANSITIONS.get(TaskStatus(task.status), set())
-        ordered = sorted(allowed, key=lambda s: list(TaskStatus).index(s))
-        if ordered:
-            options = "".join(f'<option value="{_e(s.value)}">{_e(s.value)}</option>' for s in ordered)
+        action = _NEXT_ACTION.get(task.status)
+        if action is None:
             next_cell = (
-                f'<form class="inline-form" data-url="/tasks/{_e(task.id)}/transition">'
-                f'<select name="status" style="width:auto">{options}</select> '
-                f'<button type="submit" class="btn small">Apply</button></form>'
+                '<span class="muted">Schedule above</span>' if task.status == "ready"
+                else '<span class="muted">—</span>'
             )
         else:
-            next_cell = '<span class="muted">—</span>'
+            suffix, status, label = action
+            url = f"/tasks/{_e(task.id)}{suffix}"
+            fields = [] if suffix == "/prepare" else [("status", status, "string")]
+            next_cell = _action_form(url, label, fields, cls="btn small")
         cells = [
             f"<code>{_e(task.id)}</code>",
             *([f'<span class="muted">{_e(task_project.get(task.id))}</span>'] if not selected else []),
             _e(task.title),
-            _pill(task.status),
+            _pill(_STATUS_LABELS.get(task.status, task.status)),
             _e(task.priority),
             _e(task.required_role or task.assigned_agent_id or "unassigned"),
             next_cell,
         ]
         board_rows.append(cells)
     board = f"""<section class="card"><h2>Task board <span class="hint">{len(tasks)} task(s)</span></h2>
-{_table(board_headers, board_rows, 'No tasks yet. Create one or run a PM cycle.')}</section>"""
+{_table(board_headers, board_rows, 'No tasks yet. Create one above.')}</section>"""
 
     approval_rows = []
     for approval in approvals:
@@ -449,7 +504,7 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
         [_e(a.name), _e(a.role), _e(a.scope), _e(a.kind), _pill(a.status), _e(a.herdr_pane_id or "-")]
         for a in (project_agents if selected else agents)
     ]
-    agent_card = f"""<section class="card"><h2>Agents <span class="hint">{'project-scoped' if selected else 'all'}</span></h2>
+    agent_card = f"""<section class="card"><h2>Specialists <span class="hint">{'project-scoped' if selected else 'all'}</span></h2>
 {_table(['Name','Role','Scope','Kind','Status','Pane'],agent_rows)}</section>"""
 
     run_rows = [

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from cos.domain.enums import TaskStatus
 from cos.main import app, get_session
-from cos.services.orchestrator import create_task
+from cos.services.orchestrator import create_task, transition_task
 
 
 def _client(session):
@@ -139,6 +140,10 @@ def test_project_console_navigation(session, project):
         assert "Orchestrate" in detail.text
         assert "Task board" in detail.text
         assert 'data-url="/tasks"' in detail.text
+        assert "Schedule ready" in detail.text
+        assert "Run PM cycle" not in detail.text
+        assert "Create task → Schedule → Review → Done" in detail.text
+        assert "sessionStorage" in detail.text
     finally:
         _clear()
 
@@ -171,5 +176,31 @@ def test_transition_endpoint_rejects_invalid_transition(session, project):
             f"/tasks/{task['id']}/transition", json={"status": "running"}
         )
         assert response.status_code == 400
+    finally:
+        _clear()
+
+
+def test_task_created_ready_from_dashboard(session, project):
+    client = _client(session)
+    try:
+        created = client.post(
+            "/tasks", json={"project_id": project.id, "title": "Console task"}
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["status"] == "ready"
+        tasks = client.get("/tasks", params={"project_id": project.id}).json()
+        assert tasks[0]["status"] == "ready"
+    finally:
+        _clear()
+
+
+def test_prepare_endpoint_moves_planned_to_ready(session, project):
+    task = create_task(session, project_id=project.id, title="Legacy planned")
+    transition_task(session, task.id, TaskStatus.PLANNED, actor="tester")
+    client = _client(session)
+    try:
+        response = client.post(f"/tasks/{task.id}/prepare")
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "ready"
     finally:
         _clear()

@@ -41,7 +41,7 @@ def test_health_and_project_listing(session, project):
             },
         )
         assert created.status_code == 201
-        assert created.json()["status"] == "inbox"
+        assert created.json()["status"] == "ready"
         assert any(t["title"] == "API task" for t in client.get("/tasks").json())
     finally:
         app.dependency_overrides.clear()
