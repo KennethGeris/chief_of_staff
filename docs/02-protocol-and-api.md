@@ -16,6 +16,21 @@ The `HerdrAdapter` wraps these JSON-producing commands (all require a Herdr pane
 
 Agent names follow `[a-z][a-z0-9_-]{0,31}`. Herdr states are `idle`, `working`, `blocked`, `done`, `unknown`. The adapter raises `HerdrContextError` when `HERDR_ENV != 1` or `HERDR_PANE_ID` is missing, so no command is accidentally sent from a normal terminal.
 
+## In-app model protocol
+
+`COS_RUNTIME=model` selects `ModelRuntime`, an OpenAI-compatible chat-completions transport that needs no Herdr pane or socket.
+
+| Setting | Purpose |
+| --- | --- |
+| `COS_RUNTIME` | `auto` (default), `herdr`, `model`, or `fake` |
+| `COS_MODEL_BASE_URL` | Base URL, e.g. `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1` |
+| `COS_MODEL_NAME` | Model identifier passed as `model` |
+| `COS_MODEL_API_KEY` | Optional bearer token; never persisted or logged |
+| `COS_MODEL_TEMPERATURE` | Sampling temperature, default `0` |
+| `COS_MODEL_MAX_TOKENS` | Optional `max_tokens` override |
+
+The prompt includes the validated task/PM packet and its JSON schema. The response must be a single JSON object; it is parsed, schema-validated, and written to the packet's result path. `RuntimePort.auto_collect` tells `assign_task` to collect that file immediately, so the task reaches Review without Herdr events. The model has no filesystem or shell tools; `files_changed` should normally be empty.
+
 ## Herdr socket protocol (herdr 0.9.5, protocol 22)
 
 `src/cos/runtime/socket_client.py` implements newline-delimited JSON over the path in `HERDR_SOCKET_PATH` (Windows named pipe or Unix domain socket). No third-party dependency is required; a background thread provides real read timeouts.

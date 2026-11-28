@@ -10,7 +10,7 @@ This project is a local-first orchestration platform rooted at the current repos
 ## Architecture in one page
 
 - The deterministic Python core owns state, transitions, policy, budgets, and audit.
-- `HerdrAdapter` and `HerdrSocketClient` are transports only. Herdr is not an approval authority or a security sandbox.
+- `HerdrAdapter`, `HerdrSocketClient`, and `ModelRuntime` are transports only. Herdr and model APIs are not approval authorities or security sandboxes.
 - SQLite (`state/db/cos.db`) is the source of truth. Markdown under `state/memory/` is a human-readable projection.
 - Work is exchanged as validated JSON files (`TASK_ASSIGNED` packets, `TASK_COMPLETED` results, `PM_PLAN` plans). Never scrape terminal output for deliverables.
 - Specialist agents are named per project (for example `dev-platoric`, `dev-stock`) so contexts do not bleed across projects.
@@ -36,11 +36,11 @@ uv run cos ui
 
 ## Docker launcher
 
-`./app start` (PowerShell) or `./app.sh start` (Git Bash/WSL) builds and starts the dashboard/API container at `http://127.0.0.1:8765/ui`. Use `./app cli <args>` to run `cos` inside it, `./app logs` to follow output, and `./app down` to remove it. The container has no Herdr CLI/socket access; live agent control still uses a host Herdr pane and `./app local`.
+`./app start` (PowerShell) or `./app.sh start` (Git Bash/WSL) builds and starts the dashboard/API container at `http://127.0.0.1:8765/ui`. Use `./app cli <args>` to run `cos` inside it, `./app logs` to follow output, and `./app down` to remove it. The container has no Herdr CLI/socket access; live Herdr control still uses a host Herdr pane and `./app local`. Set `COS_RUNTIME=model` plus `COS_MODEL_BASE_URL`, `COS_MODEL_NAME`, and optionally `COS_MODEL_API_KEY` in `.env.local` to run agents through an OpenAI-compatible model API from the container.
 
 ## Dashboard orchestration
 
-`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. The simplified flow is **Create task → Schedule → Review → Done**: newly created tasks go straight to Ready, the PM cycle is hidden from the screen, and each task row has at most one contextual action. `Orchestrate` also stores memory notes and requests approvals; approvals are decided inline by a human. Results are persisted across the 30-second auto-refresh so they are never silently lost. These actions call the same JSON endpoints as the CLI. Live agent execution still requires a host Herdr pane and `cos monitor --once`.
+`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. The simplified flow is **Create task → Schedule → Review → Done**: newly created tasks go straight to Ready, the PM cycle is hidden from the screen, and each task row has at most one contextual action. `Orchestrate` also stores memory notes and requests approvals; approvals are decided inline by a human. Results are persisted across the 30-second auto-refresh so they are never silently lost. These actions call the same JSON endpoints as the CLI. With `COS_RUNTIME=model`, Schedule runs the configured model and moves tasks to Review immediately; with `auto`, it is a dry run unless launched from a Herdr pane.
 
 ## Guardrails
 
@@ -48,5 +48,5 @@ uv run cos ui
 2. Run `uv run pytest -q` after code changes; migrations must upgrade cleanly from an empty DB.
 3. High-risk actions require human approval through `cos approval`. Agents cannot decide their own approvals.
 4. Do not bypass `RuntimePort`, `task_machine`, `event_bus`, `collect_result`, or budget checks.
-5. Live Herdr control requires `HERDR_ENV=1` and `HERDR_PANE_ID`; outside Herdr, control commands are intentionally refused.
+5. Live Herdr control requires `HERDR_ENV=1` and `HERDR_PANE_ID`; outside Herdr, control commands are intentionally refused. The model runtime instead requires explicit `COS_RUNTIME=model` and never persists pane refs.
 6. Register pilot repos only as work directories; they are read-only with respect to git operations.

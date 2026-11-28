@@ -33,9 +33,12 @@ flowchart LR
     CORE --> RT[RuntimePort]
     RT --> HD[Herdr 0.9.5 CLI]
     HD --> PANE[OpenCode agent panes]
+    RT --> MR[ModelRuntime - OpenAI-compatible API]
     CORE --> PM[Persistent PM agents]
     PM --> PANE
+    PM --> MR
     PANE --> RES[(state/results/*.json)]
+    MR --> RES
     CORE --> VAL[Result validation]
     VAL --> RES
     CORE --> DB[(state/db/cos.db SQLite)]
@@ -76,6 +79,7 @@ flowchart TB
     subgraph R[Runtime adapters]
         PORT[RuntimePort ABC]
         HERDR[HerdrAdapter - JSON CLI]
+        MODEL[ModelRuntime - chat completions]
         FAKE[FakeRuntime - tests]
         SOCK[HerdrSocketClient - NDJSON]
         EVT[EventSourcePort - live and fake]
@@ -357,7 +361,8 @@ Scopes: `global`, `project`, `operational`, `agent`. `scoped_memory` includes gl
 | --- | --- | --- |
 | Command outside Herdr pane | `HERDR_ENV`/`HERDR_PANE_ID` guard | `HerdrContextError`; no subprocess launched |
 | Agent prompt fails | exception in `assign_task` | run and task marked `failed`, error audited |
-| Invalid result file | `ResultError` / Pydantic | task stays `Running`, `RESULT_REJECTED` emitted |
+| Invalid result file | `ResultError` / Pydantic | Herdr path: task stays `Running`, `RESULT_REJECTED` emitted; model auto-collect path: run/task marked `Failed` |
+| Model API or JSON failure | `ModelRuntimeError` / Pydantic | no result written; run/task marked `Failed` with error audited |
 | Agent reports blocked | `pane.agent_status_changed` | task `Blocked`; recovery to `idle`/`done` returns to `Ready` |
 | Event history overrun | `events_lost` error | resubscribe, `session.snapshot`, authoritative `agent get` reconciliation |
 | Budget exhausted | pre-assignment check | `ApprovalRequiredError`; no agent prompt |
@@ -404,7 +409,7 @@ On Windows the socket path is a named pipe; on Unix a domain socket. Both are op
 
 ## 14. Testing strategy
 
-71 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
+73 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, model runtime selection and inline collection, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
 
 ## 15. Agent skills
 

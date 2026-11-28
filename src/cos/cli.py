@@ -16,6 +16,8 @@ from cos.db.base import utcnow
 from cos.db.models import Agent, Event, ExecutionBudget, Project
 from cos.db.session import engine_for, init_db, make_session_factory
 from cos.domain.enums import RiskLevel
+from cos.runtime.base import RuntimePort
+from cos.runtime.factory import get_runtime
 from cos.runtime.fake import FakeRuntime
 from cos.runtime.herdr import HerdrAdapter, HerdrContextError, HerdrError
 from cos.runtime.socket_client import HerdrSocketClient
@@ -87,14 +89,12 @@ def _db(settings: Settings) -> Iterator[Session]:
             raise
 
 
-def _runtime(settings: Settings) -> HerdrAdapter | None:
-    if os.environ.get("HERDR_ENV") == "1" and os.environ.get("HERDR_PANE_ID"):
-        return HerdrAdapter(settings.herdr_bin, agent_timeout_ms=settings.agent_timeout_ms)
-    return None
+def _runtime(settings: Settings) -> RuntimePort | None:
+    return get_runtime(settings, allow_fake=False)
 
 
-def _runtime_or_fake(settings: Settings) -> HerdrAdapter | FakeRuntime:
-    return _runtime(settings) or FakeRuntime()
+def _runtime_or_fake(settings: Settings) -> RuntimePort:
+    return get_runtime(settings, allow_fake=True) or FakeRuntime()
 
 
 def _find_agent(session: Session, name_or_id: str) -> Agent:
@@ -530,9 +530,7 @@ def monitor(
     settings = Settings()
     runtime = _runtime(settings)
     with _db(settings) as session:
-        if runtime is None:
-            source: FakeEventSource | HerdrEventSource = FakeEventSource()
-        else:
+        if isinstance(runtime, HerdrAdapter):
             if not os.environ.get("HERDR_SOCKET_PATH"):
                 raise typer.BadParameter(
                     "HERDR_SOCKET_PATH is required for live event monitoring"
@@ -542,9 +540,12 @@ def monitor(
                 for agent in session.scalars(select(Agent)).all()
                 if agent.herdr_pane_id
             ]
-            source = HerdrEventSource(
+            source: FakeEventSource | HerdrEventSource = HerdrEventSource(
                 HerdrSocketClient(), pane_ids=pane_ids, timeout=timeout
             )
+        else:
+            # Model and fake runtimes collect results inline; no socket needed.
+            source = FakeEventSource()
         service = MonitorService(session, settings, runtime or FakeRuntime(), source)
         stats = service.run(
             timeout=None if once else timeout,

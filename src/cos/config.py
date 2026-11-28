@@ -21,9 +21,20 @@ class Settings(BaseSettings):
     db_path: Path = Field(
         default_factory=lambda: _REPO_ROOT / "state" / "db" / "cos.db"
     )
+    # Runtime selection: auto uses Herdr when inside a managed pane, otherwise
+    # a deterministic fake. Set "model" to run agents through a model API.
+    runtime: str = "auto"
     herdr_bin: str = "herdr"
     default_agent_kind: str = "opencode"
     agent_timeout_ms: int = 120_000
+
+    # OpenAI-compatible model settings. COS_MODEL_API_KEY is never written to
+    # the database, events, or logs.
+    model_base_url: str = "http://127.0.0.1:11434/v1"
+    model_name: str = "qwen2.5-coder"
+    model_api_key: str | None = None
+    model_temperature: float = 0.0
+    model_max_tokens: int | None = None
 
     def ensure_dirs(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)

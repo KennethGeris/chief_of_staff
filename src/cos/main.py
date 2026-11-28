@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from datetime import timedelta
 from functools import lru_cache
@@ -17,8 +16,9 @@ from cos.db.base import utcnow
 from cos.db.models import Agent, Event, ExecutionBudget
 from cos.db.session import engine_for, init_db, make_session_factory
 from cos.domain.enums import RiskLevel, TaskStatus
+from cos.runtime.base import RuntimePort
+from cos.runtime.factory import get_runtime
 from cos.runtime.fake import FakeRuntime
-from cos.runtime.herdr import HerdrAdapter
 from cos.services.budgets import attach_budget_to_project, ensure_budget
 from cos.services.governance import (
     GovernanceError,
@@ -67,10 +67,8 @@ def get_session() -> Iterator[Session]:
             raise
 
 
-def _runtime(settings: Settings) -> HerdrAdapter | FakeRuntime:
-    if os.environ.get("HERDR_ENV") == "1" and os.environ.get("HERDR_PANE_ID"):
-        return HerdrAdapter(settings.herdr_bin, agent_timeout_ms=settings.agent_timeout_ms)
-    return FakeRuntime()
+def _runtime(settings: Settings) -> RuntimePort:
+    return get_runtime(settings, allow_fake=True) or FakeRuntime()
 
 
 class ProjectCreate(BaseModel):
@@ -230,9 +228,8 @@ def projects(session: Session = Depends(get_session)) -> list[dict]:
 @app.post("/projects", status_code=201)
 def post_project(payload: ProjectCreate, session: Session = Depends(get_session)) -> dict:
     settings = Settings()
-    runtime = _runtime(settings)
-    if not isinstance(runtime, HerdrAdapter):
-        runtime = None
+    # Do not persist fake workspace refs from the dry-run runtime.
+    runtime = get_runtime(settings, allow_fake=False)
     try:
         project = register_project(
             session,

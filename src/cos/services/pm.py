@@ -151,9 +151,11 @@ def request_agent_plan(
     packet_path, envelope = build_plan_packet(session, task=task, pm=pm, settings=settings)
     plan_path = Path(envelope["payload"]["plan_path"])
     prompt = (
-        f"Read the PM planning packet at {packet_path}. Decompose the task into "
-        f"concrete subtasks and dependencies. Write a PM_PLAN JSON document to "
-        f"{plan_path}. Reply only with the plan file path."
+        f"PACKET_PATH: {packet_path}\n"
+        f"RESULT_PATH: {plan_path}\n"
+        "Read the PM planning packet. Decompose the task into concrete subtasks "
+        f"and dependencies. Write a PM_PLAN JSON document to {plan_path}. "
+        "Reply only with the plan file path."
     )
     runtime.agent_prompt(
         pm.name,

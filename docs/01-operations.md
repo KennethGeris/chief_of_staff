@@ -80,6 +80,22 @@ uv run cos project attach PROJECT-0001
 
 This creates the Herdr workspace, stores its ID and root pane on the existing project, and emits `PROJECT_WORKSPACE_ATTACHED`. The project, slug, agents and budgets are unchanged.
 
+## Model runtime (no Herdr)
+
+Set `COS_RUNTIME=model` to run agents inside the app through an OpenAI-compatible chat completions API:
+
+```powershell
+$env:COS_RUNTIME = "model"
+$env:COS_MODEL_BASE_URL = "https://api.openai.com/v1"
+$env:COS_MODEL_NAME = "gpt-4o-mini"
+$env:COS_MODEL_API_KEY = "your-key"
+uv run cos task schedule --project PROJECT-0002
+```
+
+For a local Ollama server use `http://127.0.0.1:11434/v1` on the host, or `http://host.docker.internal:11434/v1` from the container. The model has no shell/file tools: it receives the validated task packet plus scoped memory and must return a `TASK_COMPLETED` JSON document. The app writes and validates `state/results/<RUN>.json`, consumes the run budget, and moves the task to Review immediately. `cos monitor` is not needed in this mode; approval rules and human review are unchanged.
+
+Model calls currently complete synchronously inside `schedule`, so keep `COS_AGENT_TIMEOUT_MS` realistic for the selected model.
+
 ## Live Herdr setup
 
 Run these commands **from inside a Herdr pane**; the adapter refuses control commands unless `HERDR_ENV=1` and `HERDR_PANE_ID` are set:
@@ -173,12 +189,12 @@ Open `http://127.0.0.1:8765/ui`. The console is project-first: the left sidebar 
 - **Overview** — short orchestration guide, project cards, global task board, approval queue, specialists, runs, events and budgets. Add a project here with `+ Add project`.
 - **Project view** (`/ui?project=PROJECT-0001`) — project details, scoped task board and specialists, plus an `Orchestrate` bar with: new task, schedule ready, memory note and approval request. The PM cycle is intentionally hidden from the screen. Each approval has an inline Grant/Reject control; each task has at most one contextual action (`Prepare`, `Start`, `Review`, `Complete`, or `Retry`).
 
-The page auto-refreshes every 30 seconds unless a form field is focused. Action results are stored briefly in `sessionStorage` and shown after the refresh, so an empty schedule or a successful assignment is always visible. All actions call the same JSON endpoints documented in `docs/02-protocol-and-api.md`; no separate dashboard backend is involved. Live agent execution still requires a host Herdr pane, so this screen is for deterministic assignment, approvals and review.
+The page auto-refreshes every 30 seconds unless a form field is focused. Action results are stored briefly in `sessionStorage` and shown after the refresh, so an empty schedule or a successful assignment is always visible. All actions call the same JSON endpoints documented in `docs/02-protocol-and-api.md`; no separate dashboard backend is involved. With `COS_RUNTIME=model`, **Schedule ready** runs the configured model and puts the task straight into Review. With the default `auto` runtime it remains a deterministic dry run unless initiated from a Herdr pane.
 
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 71 passed, 1 deprecation warning
+uv run pytest -q                       # 73 passed, 1 deprecation warning
 uv run cos --help
 uv run cos task create --help
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration

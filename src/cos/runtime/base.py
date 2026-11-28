@@ -35,6 +35,9 @@ class RuntimePort(ABC):
     # Real runtimes return reusable pane/agent refs. Simulated ones do not;
     # persisting their placeholder refs would block later live attachment.
     persistent_refs: bool = True
+    # In-process model runtimes complete a result during agent_prompt, so the
+    # orchestrator collects it immediately instead of waiting for Herdr events.
+    auto_collect: bool = False
 
     @abstractmethod
     def workspace_create(self, cwd: Path, label: str) -> WorkspaceInfo:

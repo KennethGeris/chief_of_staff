@@ -338,7 +338,9 @@ def assign_task(
 
     result_path = settings.results_dir / f"{run.id}.json"
     prompt_text = prompt or (
-        f"Read the task packet at {packet_path}. Follow its acceptance criteria. "
+        f"TASK_PACKET_PATH: {packet_path}\n"
+        f"RESULT_PATH: {result_path}\n"
+        f"Read the task packet. Follow its acceptance criteria. "
         f"Write a structured task_result.v1 JSON report to {result_path}. "
         "Reply only with the result file path when done."
     )
@@ -360,6 +362,29 @@ def assign_task(
     run.status = "running"
     run.started_at = utcnow()
     _set_status(session, task, TaskStatus.RUNNING, actor=actor)
+    if runtime.auto_collect:
+        try:
+            collect_result(
+                session,
+                task_id=task.id,
+                settings=settings,
+                result_path=result_path,
+                runtime=runtime,
+                actor=actor,
+            )
+        except Exception as exc:
+            run.status = "failed"
+            run.error = f"auto-collect failed: {exc}"
+            run.ended_at = utcnow()
+            session.flush()
+            _set_status(
+                session,
+                task,
+                TaskStatus.FAILED,
+                actor=actor,
+                payload={"error": run.error},
+            )
+            raise
     return run
 
 
