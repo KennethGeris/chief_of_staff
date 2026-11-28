@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from cos.agents.result_parser import ResultError
 from cos.db.models import Agent, Event, MemoryEntry
-from cos.domain.enums import AgentRole
+from cos.domain.enums import AgentRole, TaskStatus
 from cos.services.governance import GovernanceError, authorize, decide_approval
 from cos.services.ids import next_id
 from cos.services.orchestrator import (
@@ -22,6 +22,7 @@ from cos.services.orchestrator import (
     prepare_task,
     register_project,
     review_task,
+    transition_task,
 )
 
 
@@ -197,6 +198,13 @@ def test_context_packet_never_includes_another_project_memory(
     text = packet.read_text(encoding="utf-8")
     assert "P1_ONLY_CONTEXT" in text
     assert "P2_SECRET_CONTEXT" not in text
+
+
+def test_prepare_task_accepts_planned(session, project):
+    task = create_task(session, project_id=project.id, title="Planned task")
+    transition_task(session, task.id, TaskStatus.PLANNED, actor="tester")
+    prepared = prepare_task(session, task.id)
+    assert prepared.status == TaskStatus.READY.value
 
 
 def test_attach_workspace_to_existing_project(session, runtime, project):

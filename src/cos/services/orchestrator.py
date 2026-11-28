@@ -210,12 +210,22 @@ def create_task(
 
 
 def prepare_task(session: Session, task_id: str) -> Task:
-    """Move a task Inbox -> Planned -> Ready in one call."""
+    """Move a task Inbox -> Planned -> Ready, or Planned -> Ready."""
     task = session.get(Task, task_id)
     if task is None:
         raise OrchestrationError(f"task not found: {task_id}")
-    _set_status(session, task, TaskStatus.PLANNED)
-    _set_status(session, task, TaskStatus.READY)
+    if task.status not in (
+        TaskStatus.INBOX.value,
+        TaskStatus.PLANNED.value,
+        TaskStatus.READY.value,
+    ):
+        raise OrchestrationError(
+            f"task {task_id} cannot be prepared from {task.status}"
+        )
+    if task.status == TaskStatus.INBOX.value:
+        _set_status(session, task, TaskStatus.PLANNED)
+    if task.status == TaskStatus.PLANNED.value:
+        _set_status(session, task, TaskStatus.READY)
     return task
 
 

@@ -13,7 +13,7 @@ Local-first orchestration platform for multiple projects, persistent PM agents, 
 ```powershell
 uv sync
 uv run cos init
-uv run pytest -q        # 68 tests
+uv run pytest -q        # 69 tests
 uv run cos ui           # local dashboard at http://127.0.0.1:8765/ui
 ```
 

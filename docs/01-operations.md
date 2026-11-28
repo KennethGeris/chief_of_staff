@@ -118,6 +118,8 @@ The task lifecycle is:
 
 `Inbox → Planned → Ready → Assigned → Running → Review → Completed`, with `Blocked`, `Failed`, `Cancelled`, and `Approval Required` side states. Every transition is audited in the `events` table.
 
+If you moved a task manually to `Planned`, advance it with the dashboard **Next** control or `uv run cos task prepare TASK-0003`; that now accepts `Planned → Ready`. Run `cos pm cycle` only for remaining `Inbox` tasks — it does not re-plan tasks already moved to `Planned`.
+
 PM planning is deterministic by default: a task description containing a `Subtasks:` list is decomposed into children with sequential dependencies. With `uv run cos pm cycle --use-agent` inside Herdr, the persistent PM agent writes a validated `PM_PLAN` JSON file instead; an invalid plan is rejected and the deterministic fallback is used.
 
 ## Approvals and budgets
@@ -176,7 +178,7 @@ The page auto-refreshes every 30 seconds unless a form field is focused. All act
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 68 passed, 1 deprecation warning
+uv run pytest -q                       # 69 passed, 1 deprecation warning
 uv run cos --help
 uv run cos task create --help
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration
