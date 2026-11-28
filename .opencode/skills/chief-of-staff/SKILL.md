@@ -5,7 +5,7 @@ description: Use when working on the local Chief of Staff orchestration platform
 
 # Chief of Staff platform
 
-This project is a local-first orchestration platform at `<app-root>`. It manages multiple projects with one Global CoS agent, a persistent PM agent per project, and per-project specialist agent instances.
+This project is a local-first orchestration platform rooted at the current repository directory. It manages multiple projects with one Global CoS agent, a persistent PM agent per project, and per-project specialist agent instances.
 
 ## Architecture in one page
 

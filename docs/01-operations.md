@@ -8,7 +8,7 @@ uv run cos init
 uv run pytest -q
 ```
 
-`cos init` creates `state/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, and `memory` directories. All state is local to `<app-root>`. There is no git repository, remote, or CI in this app.
+`cos init` creates `state/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, and `memory` directories. All state is local to `state/` under the app root. There is no remote or CI configured in this app.
 
 Configuration is read from `COS_*` environment variables (or a local `.env`):
 
