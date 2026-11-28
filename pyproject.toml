@@ -1,0 +1,34 @@
+[project]
+name = "chief-of-staff"
+version = "0.1.0"
+description = "Local-first multi-project agent orchestration platform"
+requires-python = ">=3.12"
+dependencies = [
+    "sqlalchemy>=2.0.36",
+    "alembic>=1.14.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "typer>=0.15.0",
+    "httpx>=0.28.0",
+]
+
+[project.scripts]
+cos = "cos.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cos"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,553 @@
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import timedelta
+from pathlib import Path
+
+import typer
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from cos.agents.registry import seed_global_agent
+from cos.config import Settings
+from cos.db.base import utcnow
+from cos.db.models import Agent, Event, ExecutionBudget
+from cos.db.session import engine_for, init_db, make_session_factory
+from cos.domain.enums import RiskLevel
+from cos.runtime.fake import FakeRuntime
+from cos.runtime.herdr import HerdrAdapter, HerdrContextError
+from cos.runtime.socket_client import HerdrSocketClient
+from cos.services.budgets import attach_budget_to_project, ensure_budget
+from cos.services.governance import (
+    decide_approval,
+    expire_approvals,
+    request_approval,
+    seed_rules,
+)
+from cos.services.memory import get_memory, render_scope, write_memory
+from cos.services.monitor import (
+    FakeEventSource,
+    HerdrEventSource,
+    MonitorService,
+)
+from cos.services.orchestrator import (
+    assign_task,
+    block_task,
+    cancel_task,
+    collect_result,
+    create_task,
+    daily_brief,
+    fail_task,
+    list_pending_approvals,
+    list_projects,
+    list_tasks,
+    prepare_task,
+    register_project,
+    review_task,
+)
+from cos.services.pm import run_pm_cycle
+from cos.services.scheduler import add_dependency, schedule_ready_tasks
+
+app = typer.Typer(no_args_is_help=True, help="Chief of Staff orchestration CLI")
+task_app = typer.Typer(no_args_is_help=True, help="Task lifecycle commands")
+project_app = typer.Typer(no_args_is_help=True, help="Project commands")
+agent_app = typer.Typer(no_args_is_help=True, help="Agent commands")
+approval_app = typer.Typer(no_args_is_help=True, help="Approval commands")
+brief_app = typer.Typer(no_args_is_help=True, help="Briefing commands")
+memory_app = typer.Typer(no_args_is_help=True, help="Memory commands")
+budget_app = typer.Typer(no_args_is_help=True, help="Execution budget commands")
+pm_app = typer.Typer(no_args_is_help=True, help="Project manager commands")
+event_app = typer.Typer(no_args_is_help=True, help="Audit event commands")
+
+app.add_typer(task_app, name="task")
+app.add_typer(project_app, name="project")
+app.add_typer(agent_app, name="agent")
+app.add_typer(approval_app, name="approval")
+app.add_typer(brief_app, name="brief")
+app.add_typer(memory_app, name="memory")
+app.add_typer(budget_app, name="budget")
+app.add_typer(pm_app, name="pm")
+app.add_typer(event_app, name="event")
+
+
+@contextmanager
+def _db(settings: Settings) -> Iterator[Session]:
+    engine = engine_for(settings)
+    init_db(engine)
+    with make_session_factory(engine)() as session:
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+
+
+def _runtime(settings: Settings) -> HerdrAdapter | None:
+    if os.environ.get("HERDR_ENV") == "1" and os.environ.get("HERDR_PANE_ID"):
+        return HerdrAdapter(settings.herdr_bin, agent_timeout_ms=settings.agent_timeout_ms)
+    return None
+
+
+def _runtime_or_fake(settings: Settings) -> HerdrAdapter | FakeRuntime:
+    return _runtime(settings) or FakeRuntime()
+
+
+def _find_agent(session: Session, name_or_id: str) -> Agent:
+    agent = session.get(Agent, name_or_id)
+    if agent is None:
+        agent = session.scalar(select(Agent).where(Agent.name == name_or_id))
+    if agent is None:
+        raise typer.BadParameter(f"agent not found: {name_or_id}")
+    return agent
+
+
+@app.command()
+def init() -> None:
+    """Initialize the local database and seed baseline policy + Global CoS agent."""
+    settings = Settings()
+    settings.ensure_dirs()
+    with _db(settings) as session:
+        seed_rules(session)
+        seed_global_agent(session, kind=settings.default_agent_kind)
+    typer.echo(f"Initialized local database: {settings.db_path}")
+
+
+@project_app.command("add")
+def project_add(
+    name: str,
+    cwd: str,
+    description: str | None = typer.Option(None),
+    owner: str | None = typer.Option(None),
+    slug: str | None = typer.Option(None),
+    max_runs: int | None = typer.Option(None, help="Project execution budget"),
+) -> None:
+    settings = Settings()
+    runtime = _runtime(settings)
+    if runtime is None:
+        typer.echo(
+            "Warning: not inside a Herdr pane; project registered without a workspace."
+        )
+    with _db(settings) as session:
+        project = register_project(
+            session,
+            name=name,
+            cwd=Path(cwd),
+            description=description,
+            owner=owner,
+            slug=slug,
+            runtime=runtime,
+            settings=settings,
+        )
+        if max_runs is not None:
+            budget = ensure_budget(
+                session, scope_type="project", scope_id=project.id, max_runs=max_runs
+            )
+            attach_budget_to_project(session, project.id, budget.id)
+    typer.echo(f"Registered {project.id} {project.slug} at {project.cwd}")
+
+
+@project_app.command("list")
+def project_list() -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        for project in list_projects(session):
+            typer.echo(
+                f"{project.id}\t{project.slug}\t{project.status}\t{project.cwd}"
+            )
+
+
+@agent_app.command("list")
+def agent_list(project: str | None = typer.Option(None)) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        query = select(Agent)
+        if project:
+            query = query.where(Agent.project_id == project)
+        for agent in session.scalars(query.order_by(Agent.name)):
+            typer.echo(
+                f"{agent.name}\t{agent.role}\t{agent.scope}\t{agent.kind}\t{agent.status}"
+            )
+
+
+@agent_app.command("capacity")
+def agent_capacity(name: str, max_concurrent: int = typer.Option(1, min=1)) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        agent = _find_agent(session, name)
+        agent.max_concurrent = max_concurrent
+    typer.echo(f"{agent.name} max_concurrent={agent.max_concurrent}")
+
+
+@task_app.command("create")
+def task_create(
+    project: str,
+    title: str,
+    criteria: list[str] = typer.Option([], "--criteria"),
+    priority: str = typer.Option("medium"),
+    outcome: str | None = typer.Option(None),
+    role: str | None = typer.Option(None, help="Required specialist role"),
+    description: str | None = typer.Option(None),
+    requires_approval: bool = typer.Option(False),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        task = create_task(
+            session,
+            project_id=project,
+            title=title,
+            description=description,
+            expected_outcome=outcome,
+            acceptance_criteria=criteria,
+            priority=priority,
+            required_role=role,
+            requires_approval=requires_approval,
+        )
+    typer.echo(f"Created {task.id} [{task.status}] {task.title}")
+
+
+@task_app.command("list")
+def task_list(
+    project: str | None = typer.Option(None),
+    status: str | None = typer.Option(None),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        for task in list_tasks(session, project_id=project, status=status):
+            typer.echo(f"{task.id}\t{task.status}\t{task.priority}\t{task.title}")
+
+
+@task_app.command("prepare")
+def task_prepare(task_id: str) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        task = prepare_task(session, task_id)
+    typer.echo(f"{task.id} is {task.status}")
+
+
+@task_app.command("depend")
+def task_depend(task_id: str, depends_on: str) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        add_dependency(session, task_id=task_id, depends_on_task_id=depends_on)
+    typer.echo(f"{task_id} now depends on {depends_on}")
+
+
+@task_app.command("assign")
+def task_assign(task_id: str, agent: str) -> None:
+    settings = Settings()
+    runtime = _runtime(settings)
+    try:
+        with _db(settings) as session:
+            selected = _find_agent(session, agent)
+            run = assign_task(
+                session,
+                task_id=task_id,
+                agent_id=selected.id,
+                runtime=runtime or HerdrAdapter(settings.herdr_bin),
+                settings=settings,
+            )
+    except HerdrContextError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Assigned {task_id} to {selected.name} as {run.id}")
+
+
+@task_app.command("schedule")
+def task_schedule(
+    project: str | None = typer.Option(None),
+    max_tasks: int = typer.Option(4, min=1),
+) -> None:
+    settings = Settings()
+    runtime = _runtime(settings)
+    if runtime is None:
+        raise typer.BadParameter("task schedule requires a Herdr pane")
+    with _db(settings) as session:
+        runs = schedule_ready_tasks(
+            session, runtime=runtime, settings=settings, project_id=project, max_tasks=max_tasks
+        )
+    typer.echo(f"Scheduled {len(runs)} task(s): {', '.join(run.task_id for run in runs) or '-'}")
+
+
+@task_app.command("collect")
+def task_collect(
+    task_id: str,
+    result_file: str | None = typer.Option(None),
+    strict: bool = typer.Option(False, help="Verify claimed files inside the project"),
+    tokens: int | None = typer.Option(None),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        result = collect_result(
+            session,
+            task_id=task_id,
+            settings=settings,
+            result_path=result_file,
+            runtime=_runtime(settings),
+            strict=strict,
+            tokens=tokens,
+        )
+    typer.echo(f"Validated result for {result.task_id}; task is awaiting review")
+
+
+@task_app.command("review")
+def task_review(
+    task_id: str,
+    approve: bool = typer.Option(True, "--approve/--reject"),
+    reviewer: str = typer.Option("you"),
+    note: str | None = typer.Option(None),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        task = review_task(
+            session, task_id=task_id, approve=approve, reviewer=reviewer, note=note
+        )
+    typer.echo(f"{task.id} is {task.status}")
+
+
+@task_app.command("block")
+def task_block(task_id: str, reason: str) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        block_task(session, task_id=task_id, reason=reason)
+    typer.echo(f"{task_id} blocked: {reason}")
+
+
+@task_app.command("fail")
+def task_fail(task_id: str, reason: str) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        fail_task(session, task_id=task_id, reason=reason)
+    typer.echo(f"{task_id} failed: {reason}")
+
+
+@task_app.command("cancel")
+def task_cancel(task_id: str) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        cancel_task(session, task_id=task_id)
+    typer.echo(f"{task_id} cancelled")
+
+
+@pm_app.command("cycle")
+def pm_cycle(
+    project: str | None = typer.Option(None),
+    use_agent: bool = typer.Option(False, help="Ask the PM agent for a structured plan"),
+    schedule: bool = typer.Option(True, "--schedule/--no-schedule"),
+    max_tasks: int = typer.Option(8, min=1),
+) -> None:
+    settings = Settings()
+    runtime = _runtime(settings)
+    with _db(settings) as session:
+        stats = run_pm_cycle(
+            session,
+            project_id=project,
+            runtime=runtime,
+            settings=settings,
+            use_agent=use_agent,
+            schedule=schedule,
+            max_tasks=max_tasks,
+        )
+    typer.echo(
+        f"PM cycle: {stats['planned']} planned, {stats['subtasks']} subtasks, "
+        f"{stats['scheduled']} scheduled"
+    )
+
+
+@memory_app.command("write")
+def memory_write(
+    scope: str,
+    scope_id: str,
+    key: str,
+    text: str,
+    tags: list[str] = typer.Option([], "--tag"),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        entry = write_memory(
+            session,
+            settings,
+            scope=scope,
+            scope_id=scope_id,
+            key=key,
+            text=text,
+            tags=tags,
+        )
+    typer.echo(f"Wrote {entry.id} {scope}/{scope_id}/{key}")
+
+
+@memory_app.command("get")
+def memory_get(scope: str, scope_id: str, key: str | None = typer.Option(None)) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        for entry in get_memory(session, scope=scope, scope_id=scope_id, key=key):
+            typer.echo(f"{entry.key}\t{entry.content_text or entry.content_ref or ''}")
+
+
+@memory_app.command("render")
+def memory_render(scope: str, scope_id: str) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        path = render_scope(session, settings, scope=scope, scope_id=scope_id)
+    typer.echo(f"Rendered {path}")
+
+
+@budget_app.command("set")
+def budget_set(
+    scope_type: str,
+    scope_id: str,
+    max_runs: int | None = typer.Option(None),
+    max_minutes: int | None = typer.Option(None),
+    max_tokens: int | None = typer.Option(None),
+    period: str = typer.Option("project"),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        budget = ensure_budget(
+            session,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            max_runs=max_runs,
+            max_minutes=max_minutes,
+            max_tokens=max_tokens,
+            period=period,
+        )
+        if scope_type == "project":
+            attach_budget_to_project(session, scope_id, budget.id)
+    typer.echo(f"{budget.id} {scope_type}/{scope_id}")
+
+
+@budget_app.command("list")
+def budget_list() -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        budgets = session.scalars(select(ExecutionBudget)).all()
+        for budget in budgets:
+            typer.echo(
+                f"{budget.id}\t{budget.scope_type}/{budget.scope_id}\t"
+                f"{budget.spent_runs}/{budget.max_runs or '-'}\t"
+                f"{budget.spent_minutes}/{budget.max_minutes or '-'}"
+            )
+
+
+@approval_app.command("list")
+def approval_list() -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        expire_approvals(session)
+        for approval in list_pending_approvals(session):
+            typer.echo(
+                f"{approval.id}\t{approval.action}\t{approval.risk}\t{approval.requested_by}"
+            )
+
+
+@approval_app.command("request")
+def approval_request(
+    action: str,
+    rationale: str,
+    actor: str = typer.Option("cos"),
+    risk: RiskLevel = typer.Option(RiskLevel.HIGH),
+    project: str | None = typer.Option(None),
+    subject_type: str = typer.Option("action"),
+    subject_id: str = typer.Option("-"),
+    expires_in_minutes: int | None = typer.Option(None),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        approval = request_approval(
+            session,
+            action=action,
+            rationale=rationale,
+            actor=actor,
+            project_id=project,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            risk=risk,
+            expires_at=(
+                utcnow() + timedelta(minutes=expires_in_minutes)
+                if expires_in_minutes is not None
+                else None
+            ),
+        )
+    typer.echo(f"Requested {approval.id} ({approval.risk})")
+
+
+@approval_app.command("decide")
+def approval_decide(
+    approval_id: str,
+    decision: str = typer.Option(..., "--decision"),
+    by: str = typer.Option(..., "--by"),
+) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        approval = decide_approval(session, approval_id, decision=decision, decided_by=by)
+    typer.echo(f"{approval.id} {approval.status}")
+
+
+@event_app.command("list")
+def event_list(limit: int = typer.Option(20, min=1)) -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        events = session.scalars(select(Event).order_by(Event.sequence.desc()).limit(limit)).all()
+        for event in events:
+            typer.echo(f"{event.sequence}\t{event.event_type}\t{event.aggregate_id}\t{event.actor}")
+
+
+@app.command("monitor")
+def monitor(
+    once: bool = typer.Option(False, help="Drain available events once, then exit"),
+    timeout: float = typer.Option(2.0, min=0.0),
+    max_events: int | None = typer.Option(None),
+    cycles: int = typer.Option(1, min=1),
+) -> None:
+    """Watch Herdr events and auto-collect structured result files."""
+    settings = Settings()
+    runtime = _runtime(settings)
+    with _db(settings) as session:
+        if runtime is None:
+            source: FakeEventSource | HerdrEventSource = FakeEventSource()
+        else:
+            if not os.environ.get("HERDR_SOCKET_PATH"):
+                raise typer.BadParameter(
+                    "HERDR_SOCKET_PATH is required for live event monitoring"
+                )
+            pane_ids = [
+                agent.herdr_pane_id
+                for agent in session.scalars(select(Agent)).all()
+                if agent.herdr_pane_id
+            ]
+            source = HerdrEventSource(
+                HerdrSocketClient(), pane_ids=pane_ids, timeout=timeout
+            )
+        service = MonitorService(session, settings, runtime or FakeRuntime(), source)
+        stats = service.run(
+            timeout=None if once else timeout,
+            max_events=max_events,
+            cycles=1 if once else cycles,
+        )
+    typer.echo(f"Monitor stats: {stats}")
+
+
+@app.command("ui")
+def ui(
+    host: str = typer.Option("127.0.0.1"),
+    port: int = typer.Option(8765),
+) -> None:
+    """Serve the local dashboard and API."""
+    import uvicorn
+
+    typer.echo(f"Starting local dashboard at http://{host}:{port}/ui")
+    uvicorn.run("cos.main:app", host=host, port=port, log_level="info")
+
+
+@brief_app.command("daily")
+def brief_daily() -> None:
+    settings = Settings()
+    with _db(settings) as session:
+        path, _text = daily_brief(session, settings=settings)
+    typer.echo(f"Daily briefing written to {path}")
+
+
+if __name__ == "__main__":
+    app()

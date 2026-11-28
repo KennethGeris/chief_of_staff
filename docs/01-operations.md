@@ -1,0 +1,142 @@
+# Operations guide
+
+## Local setup
+
+```powershell
+uv sync
+uv run cos init
+uv run pytest -q
+```
+
+`cos init` creates `state/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, and `memory` directories. All state is local to `<app-root>`. There is no git repository, remote, or CI in this app.
+
+Configuration is read from `COS_*` environment variables (or a local `.env`):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `COS_ROOT` | app root | Project root |
+| `COS_STATE_DIR` | `<root>/state` | Messages, results, memory, briefings |
+| `COS_DB_PATH` | `<state>/cos.db` | SQLite source of truth |
+| `COS_HERDR_BIN` | `herdr` | Herdr CLI binary |
+| `COS_DEFAULT_AGENT_KIND` | `opencode` | Runtime kind for seeded agents |
+| `COS_AGENT_TIMEOUT_MS` | `120000` | Agent prompt/wait timeout |
+
+The pilot repositories (`restaurant_management`, `stock_trader`) are registered only as work directories. This app never pushes to or modifies their git remotes.
+
+## Register a project
+
+Outside a Herdr pane, project registration works but no workspace is created:
+
+```powershell
+uv run cos project add "Restaurant Management" ..\restaurant_management --max-runs 20
+uv run cos project add "Stock Trader" ..\stock_trader --max-runs 20
+uv run cos project list
+```
+
+Registering a project seeds a persistent PM agent plus per-project specialist instances (`dev-*`, `qa-*`, `architect-*`, etc.). Specialist names are scoped by project slug so contexts cannot bleed across projects.
+
+## Live Herdr setup
+
+Run these commands **from inside a Herdr pane**; the adapter refuses control commands unless `HERDR_ENV=1` and `HERDR_PANE_ID` are set:
+
+```powershell
+herdr integration install opencode
+uv run cos project add "Restaurant Management" ..\restaurant_management
+uv run cos agent list --project PROJECT-0001
+```
+
+Expected injected environment in a managed pane: `HERDR_ENV=1`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, `HERDR_PANE_ID`, `HERDR_SOCKET_PATH`. The socket client also requires `HERDR_SOCKET_PATH` for `cos monitor`.
+
+## Daily workflow
+
+```powershell
+# 1. Capture incoming work
+uv run cos task create PROJECT-0001 "Fix checkout bug" --criteria "Tests pass" --priority high
+
+# 2. PM triage: decompose inbox tasks and prepare children
+uv run cos pm cycle --project PROJECT-0001
+
+# 3. Scheduler: dependency-aware, capacity-limited assignment
+uv run cos task schedule --project PROJECT-0001 --max-tasks 4
+
+# 4. Collect agent result files (validated JSON, never terminal scraping)
+uv run cos task collect TASK-0003 --strict
+
+# 5. Human review gate
+uv run cos task review TASK-0003 --approve --by you
+
+# 6. Briefing
+uv run cos brief daily
+```
+
+The task lifecycle is:
+
+`Inbox → Planned → Ready → Assigned → Running → Review → Completed`, with `Blocked`, `Failed`, `Cancelled`, and `Approval Required` side states. Every transition is audited in the `events` table.
+
+PM planning is deterministic by default: a task description containing a `Subtasks:` list is decomposed into children with sequential dependencies. With `uv run cos pm cycle --use-agent` inside Herdr, the persistent PM agent writes a validated `PM_PLAN` JSON file instead; an invalid plan is rejected and the deterministic fallback is used.
+
+## Approvals and budgets
+
+High-risk actions create a pending approval and are **not** executed. Humans decide; agents cannot:
+
+```powershell
+uv run cos approval list
+uv run cos approval decide APPROVAL-0001 --decision granted --by you
+uv run cos approval request deploy.production "Release 1.2" --actor cos --expires-in-minutes 60
+
+uv run cos budget set project PROJECT-0001 --max-runs 20 --max-minutes 600
+uv run cos budget list
+```
+
+Default rules requiring approval include `deploy.production`, `external.communication`, `purchase`, `data.delete`, `security.infrastructure`, `irreversible`, `scope.expand`, and `budget.exceed`. Exceeding a budget raises an `ApprovalRequiredError` before assignment.
+
+## Memory
+
+Four scopes are supported: `global`, `project`, `operational`, `agent`. SQLite is authoritative; Markdown is a human-readable projection under `state/memory/`.
+
+```powershell
+uv run cos memory write project PROJECT-0001 decisions "Use SQLite as source of truth" --tag architecture
+uv run cos memory get project PROJECT-0001
+uv run cos memory render project PROJECT-0001
+```
+
+Context packets only include global, project, operational, and the specific agent's own instance memory — never another project's memory. This is enforced by tests.
+
+## Monitoring
+
+`cos monitor` subscribes to Herdr events over the local socket and translates them into orchestration state:
+
+```powershell
+uv run cos monitor --once --timeout 2
+uv run cos monitor --timeout 2 --cycles 10
+```
+
+Relevant event types: `pane.agent_status_changed`, `pane.output_matched`, `pane.exited`. A `blocked` agent status blocks its running task; recovery to `idle`/`done` unblocks it. Output matches trigger a scan for validated result files. On `events_lost`, the monitor reconciles agent state with `herdr agent get` before continuing.
+
+Outside Herdr the monitor uses `FakeEventSource` and is safe for smoke tests but sees no live events.
+
+## Dashboard and API
+
+```powershell
+uv run cos ui --host 127.0.0.1 --port 8765
+```
+
+Open `http://127.0.0.1:8765/ui`. It auto-refreshes every 30 seconds and shows projects, task board, agents, pending approvals, budgets, recent runs, and recent events. See `docs/02-protocol-and-api.md` for the JSON API surface.
+
+## Verification checklist
+
+```powershell
+uv run pytest -q                       # 58 passed, 1 deprecation warning
+uv run cos --help
+uv run cos task create --help
+uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration
+```
+
+Inside a Herdr pane, additionally confirm:
+
+1. `herdr integration install opencode` succeeds.
+2. `cos project add` creates a workspace and per-project agents.
+3. `cos task assign` writes a task packet and the agent writes a result file.
+4. `cos task collect` validates the result and moves the task to `Review`.
+5. `cos task review --approve` completes the task.
+6. `cos monitor --once` reports event stats without `events_lost`.

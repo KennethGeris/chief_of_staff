@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from cos.main import app, get_session
+from cos.services.orchestrator import create_task
+
+
+def _client(session):
+    def override():
+        yield session
+
+    app.dependency_overrides[get_session] = override
+    return TestClient(app)
+
+
+def _clear():
+    app.dependency_overrides.clear()
+
+
+def test_dashboard_and_state(session, project):
+    client = _client(session)
+    try:
+        html = client.get("/ui")
+        assert html.status_code == 200
+        assert project.slug in html.text
+        assert "Task board" in html.text
+        state = client.get("/state").json()
+        assert [p["id"] for p in state["projects"]] == [project.id]
+        assert any(agent["role"] == "pm" for agent in state["agents"])
+    finally:
+        _clear()
+
+
+def test_events_endpoint(session, project):
+    client = _client(session)
+    try:
+        events = client.get("/events").json()
+        assert any(event["type"] == "PROJECT_REGISTERED" for event in events)
+    finally:
+        _clear()
+
+
+def test_pm_cycle_endpoint(session, project):
+    create_task(
+        session,
+        project_id=project.id,
+        title="API planned",
+        description="Subtasks:\n- Draft\n- Ship",
+    )
+    client = _client(session)
+    try:
+        response = client.post(
+            "/pm/cycle", json={"project_id": project.id, "schedule": False}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["planned"] == 1
+        tasks = client.get("/tasks", params={"project_id": project.id}).json()
+        assert any(task["title"] == "Draft" for task in tasks)
+    finally:
+        _clear()
+
+
+def test_memory_endpoint(session, project):
+    client = _client(session)
+    try:
+        created = client.post(
+            "/memory",
+            json={
+                "scope": "project",
+                "scope_id": project.id,
+                "key": "api-note",
+                "text": "remember me",
+            },
+        )
+        assert created.status_code == 201, created.text
+        rows = client.get(
+            "/memory", params={"scope": "project", "scope_id": project.id}
+        ).json()
+        assert any(row["content"] == "remember me" for row in rows)
+    finally:
+        _clear()
+
+
+def test_budget_endpoints(session, project):
+    client = _client(session)
+    try:
+        created = client.post(
+            "/budgets",
+            json={
+                "scope_type": "project",
+                "scope_id": project.id,
+                "max_runs": 2,
+            },
+        )
+        assert created.status_code == 201, created.text
+        budgets = client.get("/budgets").json()
+        assert any(b["max_runs"] == 2 for b in budgets)
+    finally:
+        _clear()
+
+
+def test_approval_request_endpoint(session, project):
+    client = _client(session)
+    try:
+        created = client.post(
+            "/approvals/request",
+            json={
+                "action": "deploy.production",
+                "rationale": "release",
+                "actor": "dev-platoric",
+            },
+        )
+        assert created.status_code == 201, created.text
+        approval_id = created.json()["id"]
+        assert any(a["id"] == approval_id for a in client.get("/approvals").json())
+        decided = client.post(
+            f"/approvals/{approval_id}/decide",
+            json={"decision": "granted", "decided_by": "you"},
+        )
+        assert decided.status_code == 200
+        assert decided.json()["status"] == "granted"
+    finally:
+        _clear()
+
+
+def test_transition_endpoint_rejects_invalid_transition(session, project):
+    create_task(session, project_id=project.id, title="No skip")
+    client = _client(session)
+    try:
+        task = client.get("/tasks").json()[0]
+        response = client.post(
+            f"/tasks/{task['id']}/transition", json={"status": "running"}
+        )
+        assert response.status_code == 400
+    finally:
+        _clear()
