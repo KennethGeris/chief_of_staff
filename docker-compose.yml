@@ -1,0 +1,33 @@
+services:
+  app:
+    build:
+      context: .
+      target: runtime
+    ports:
+      - "${COS_HOST:-127.0.0.1}:${COS_PORT:-8765}:8765"
+    env_file:
+      - path: .env.local
+        required: false
+    environment:
+      COS_ROOT: /app
+      COS_STATE_DIR: /app/state
+      COS_DB_PATH: /app/state/cos.db
+      COS_HERDR_BIN: herdr
+      COS_DEFAULT_AGENT_KIND: opencode
+      COS_AGENT_TIMEOUT_MS: ${COS_AGENT_TIMEOUT_MS:-120000}
+    volumes:
+      - ./state:/app/state
+      - ${RESTAURANT_REPO_PATH:-../restaurant_management}:/workspaces/restaurant_management:ro
+      - ${STOCK_REPO_PATH:-../stock_trader}:/workspaces/stock_trader:ro
+    command: ["cos", "ui", "--host", "0.0.0.0", "--port", "8765"]
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s

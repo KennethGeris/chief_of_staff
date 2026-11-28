@@ -361,6 +361,7 @@ Scopes: `global`, `project`, `operational`, `agent`. `scoped_memory` includes gl
 | Agent reports blocked | `pane.agent_status_changed` | task `Blocked`; recovery to `idle`/`done` returns to `Ready` |
 | Event history overrun | `events_lost` error | resubscribe, `session.snapshot`, authoritative `agent get` reconciliation |
 | Budget exhausted | pre-assignment check | `ApprovalRequiredError`; no agent prompt |
+| Unversioned or partially upgraded DB | missing/empty `alembic_version` | `cos.bootstrap` repairs Phase 2 columns and stamps head |
 | Approval expiry | `expires_at < now` | status `expired`, audited |
 | Cross-project agent assignment | project ID comparison | rejected before packet creation |
 
@@ -397,10 +398,11 @@ On Windows the socket path is a named pipe; on Unix a domain socket. Both are op
 | Events as signals only | Survives dropped history | Requires snapshot/reconcile path |
 | Advisory isolation plans | Herdr is not a sandbox | Operators must review mounts and credentials |
 | Project skills in `.opencode/skills` | Agents learn the platform without prompt bloat | Skills must be kept in sync with this design |
+| Containerized dashboard/core plus `./app start` | Reproducible local runtime with a familiar launcher | Live Herdr control stays on the host so pane guards remain meaningful |
 
 ## 14. Testing strategy
 
-58 tests cover: fresh Alembic upgrade, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
+62 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
 
 ## 15. Agent skills
 
@@ -415,3 +417,23 @@ Project-scoped OpenCode skills encode this design for the agents that operate th
 | `cos-memory-context` | Memory scopes, context packets, and isolation guarantees |
 
 Each skill lives in `.opencode/skills/<id>/SKILL.md` and points back to these docs for detail.
+
+## 16. Containerization and launcher
+
+```mermaid
+flowchart LR
+    DEV[Developer] -->|./app start| LAUNCH[app.sh / app.ps1]
+    LAUNCH --> COMPOSE[Docker Compose]
+    COMPOSE --> IMG[CoS container - Python 3.12 + uv]
+    IMG --> ENTRY[Entrypoint - alembic upgrade + cos init]
+    ENTRY --> API[FastAPI + /ui on port 8765]
+    API --> STATE[(./state bind mount)]
+    IMG --> PILOT[(pilot repos read-only at /workspaces)]
+    HOST[Herdr pane on host] --> LOCAL[./app local]
+    LOCAL --> HCORE[host CoS core]
+    HCORE --> HERDR[Herdr CLI + socket]
+```
+
+The container is for the deterministic core, dashboard, and CLI. It is not a Herdr pane and intentionally has no Herdr CLI or socket mounted, so `HERDR_ENV`/`HERDR_PANE_ID` enforcement remains meaningful. The entrypoint applies migrations and seeds baseline policy on every start against the bind-mounted state directory. Pilot repositories are mounted read-only by default; changing that is an explicit edit to `docker-compose.yml`.
+
+See `docs/01-operations.md` for the full launcher command list and container registration paths.

@@ -1,7 +1,25 @@
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+import cos.main as main
 from cos.main import app, get_session
 from cos.services.orchestrator import create_task
+
+
+def test_real_get_session_dependency(tmp_path, monkeypatch) -> None:
+    state = tmp_path / "state"
+    monkeypatch.setenv("COS_ROOT", str(tmp_path))
+    monkeypatch.setenv("COS_STATE_DIR", str(state))
+    monkeypatch.setenv("COS_DB_PATH", str(state / "cos.db"))
+    main._session_factory.cache_clear()
+
+    generator = main.get_session()
+    try:
+        session = next(generator)
+        assert session.execute(select(1)).scalar_one() == 1
+    finally:
+        generator.close()
+        main._session_factory.cache_clear()
 
 
 def test_health_and_project_listing(session, project):

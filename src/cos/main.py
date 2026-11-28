@@ -54,7 +54,7 @@ def _session_factory() -> sessionmaker[Session]:
 
 
 def get_session() -> Iterator[Session]:
-    with _session_factory() as session:
+    with _session_factory()() as session:
         try:
             yield session
             session.commit()

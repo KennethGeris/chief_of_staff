@@ -33,6 +33,10 @@ uv run cos monitor --once
 uv run cos ui
 ```
 
+## Docker launcher
+
+`./app start` (PowerShell) or `./app.sh start` (Git Bash/WSL) builds and starts the dashboard/API container at `http://127.0.0.1:8765/ui`. Use `./app cli <args>` to run `cos` inside it, `./app logs` to follow output, and `./app down` to remove it. The container has no Herdr CLI/socket access; live agent control still uses a host Herdr pane and `./app local`.
+
 ## Guardrails
 
 1. Keep everything local: no GitHub remote, push, Actions, or modification of pilot repos' git state.

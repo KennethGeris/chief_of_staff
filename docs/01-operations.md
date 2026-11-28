@@ -23,6 +23,42 @@ Configuration is read from `COS_*` environment variables (or a local `.env`):
 
 The pilot repositories (`restaurant_management`, `stock_trader`) are registered only as work directories. This app never pushes to or modifies their git remotes.
 
+## Dockerized platform
+
+The repo includes a Docker image and a launcher matching the restaurant management app convention.
+
+```powershell
+./app start              # PowerShell; Git Bash/WSL: ./app.sh start
+./app cli project list   # run any cos command inside the container
+./app logs               # follow logs
+./app status
+./app stop               # stop without removing
+./app down               # stop and remove container/network
+./app check              # host-side uv sync --frozen + pytest -q
+./app local              # host-side dashboard with uv run cos ui
+```
+
+`./app start` creates `.env.local` from `.env.example` if needed, builds the image, and starts the dashboard/API at `http://127.0.0.1:8765/ui`. Override `COS_HOST` and `COS_PORT` in `.env.local` to change the published address.
+
+The container:
+
+- Uses Python 3.12 with `uv` and installs only the locked production dependencies.
+- Runs `alembic upgrade head` and `cos init` on every start via `docker-entrypoint.sh`; both are idempotent.
+- Persists `state/cos.db`, messages, results, memory, and briefings through a bind mount at `./state:/app/state`.
+- Mounts the pilot repos read-only at `/workspaces/restaurant_management` and `/workspaces/stock_trader`.
+- Serves `cos ui --host 0.0.0.0 --port 8765` and exposes `/health`.
+
+When registering projects from inside the container, use the container paths:
+
+```powershell
+./app cli project add "Restaurant Management" /workspaces/restaurant_management
+./app cli project add "Stock Trader" /workspaces/stock_trader
+```
+
+Do not mix host Windows paths and container paths in the same `state/cos.db`; use separate state directories if you need both views. To let container-side agents write to a pilot repo, edit `docker-compose.yml` and remove the `:ro` mount flag for that repo. Nothing in the container pushes to git.
+
+The container intentionally has no Herdr CLI or socket access. Live agent control still runs from a host Herdr pane (`./app local`, then `herdr integration install opencode`). This keeps `HERDR_ENV` and `HERDR_PANE_ID` enforcement intact.
+
 ## Register a project
 
 Outside a Herdr pane, project registration works but no workspace is created:
@@ -126,7 +162,7 @@ Open `http://127.0.0.1:8765/ui`. It auto-refreshes every 30 seconds and shows pr
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 58 passed, 1 deprecation warning
+uv run pytest -q                       # 62 passed, 1 deprecation warning
 uv run cos --help
 uv run cos task create --help
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration
