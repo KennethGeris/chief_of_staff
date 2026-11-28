@@ -14,6 +14,8 @@ from cos.runtime.base import (
 class FakeRuntime(RuntimePort):
     """Deterministic in-memory runtime for tests and dry runs."""
 
+    persistent_refs = False
+
     def __init__(self) -> None:
         self.calls: list[tuple[object, ...]] = []
         self.agents: dict[str, AgentInfo] = {}

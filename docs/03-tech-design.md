@@ -364,6 +364,8 @@ Scopes: `global`, `project`, `operational`, `agent`. `scoped_memory` includes gl
 | Unversioned or partially upgraded DB | missing/empty `alembic_version` | `cos.bootstrap` repairs Phase 2 columns and stamps head |
 | Approval expiry | `expires_at < now` | status `expired`, audited |
 | Cross-project agent assignment | project ID comparison | rejected before packet creation |
+| Simulated runtime used for UI/dry run | `RuntimePort.persistent_refs = False` | placeholder pane/agent refs stay in memory; agent rows remain attachable to live Herdr |
+| Project registered outside Herdr | no `workspace_id` | `cos project attach` from a managed pane creates the workspace without duplicating the project |
 
 ## 12. Runtime topology
 
@@ -402,7 +404,7 @@ On Windows the socket path is a named pipe; on Unix a domain socket. Both are op
 
 ## 14. Testing strategy
 
-64 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
+68 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
 
 ## 15. Agent skills
 

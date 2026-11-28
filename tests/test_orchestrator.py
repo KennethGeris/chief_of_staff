@@ -15,6 +15,7 @@ from cos.services.orchestrator import (
     ApprovalRequiredError,
     OrchestrationError,
     assign_task,
+    attach_project_workspace,
     block_task,
     collect_result,
     create_task,
@@ -196,6 +197,38 @@ def test_context_packet_never_includes_another_project_memory(
     text = packet.read_text(encoding="utf-8")
     assert "P1_ONLY_CONTEXT" in text
     assert "P2_SECRET_CONTEXT" not in text
+
+
+def test_attach_workspace_to_existing_project(session, runtime, project):
+    project.workspace_id = None
+    project.notes = {}
+    session.flush()
+    attached = attach_project_workspace(session, project=project, runtime=runtime)
+    assert attached.workspace_id == "w-test"
+    assert project.notes["root_pane_id"] == "w-test:p1"
+    assert project.notes["tab_id"] == "w-test:t1"
+    event = session.scalar(
+        select(Event).where(Event.event_type == "PROJECT_WORKSPACE_ATTACHED")
+    )
+    assert event is not None
+
+
+def test_fake_runtime_refs_are_not_persisted(session, settings, runtime, project):
+    task = create_task(session, project_id=project.id, title="Dry run task")
+    prepare_task(session, task.id)
+    agent = _developer(session, project.id)
+    run = assign_task(
+        session,
+        task_id=task.id,
+        agent_id=agent.id,
+        runtime=runtime,
+        settings=settings,
+    )
+    assert agent.herdr_pane_id is None
+    assert agent.herdr_agent_name is None
+    assert run.herdr_pane_id is None
+    assert any(call[0] == "pane_split" for call in runtime.calls)
+    assert any(call[0] == "agent_start" for call in runtime.calls)
 
 
 def test_blocked_task_rejects_direct_assignment(session, settings, runtime, project):

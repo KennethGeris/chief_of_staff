@@ -32,6 +32,10 @@ class PromptResult:
 
 
 class RuntimePort(ABC):
+    # Real runtimes return reusable pane/agent refs. Simulated ones do not;
+    # persisting their placeholder refs would block later live attachment.
+    persistent_refs: bool = True
+
     @abstractmethod
     def workspace_create(self, cwd: Path, label: str) -> WorkspaceInfo:
         raise NotImplementedError

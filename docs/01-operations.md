@@ -71,6 +71,15 @@ uv run cos project list
 
 Registering a project seeds a persistent PM agent plus per-project specialist instances (`dev-*`, `qa-*`, `architect-*`, etc.). Specialist names are scoped by project slug so contexts cannot bleed across projects.
 
+If a project was registered outside Herdr and now needs live agents, attach a workspace from inside a Herdr pane instead of re-registering:
+
+```powershell
+uv run cos project attach PROJECT-0001
+# alias: uv run cos agent attach PROJECT-0001
+```
+
+This creates the Herdr workspace, stores its ID and root pane on the existing project, and emits `PROJECT_WORKSPACE_ATTACHED`. The project, slug, agents and budgets are unchanged.
+
 ## Live Herdr setup
 
 Run these commands **from inside a Herdr pane**; the adapter refuses control commands unless `HERDR_ENV=1` and `HERDR_PANE_ID` are set:
@@ -167,7 +176,7 @@ The page auto-refreshes every 30 seconds unless a form field is focused. All act
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 64 passed, 1 deprecation warning
+uv run pytest -q                       # 68 passed, 1 deprecation warning
 uv run cos --help
 uv run cos task create --help
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration

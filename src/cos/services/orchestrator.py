@@ -125,6 +125,43 @@ def register_project(
     return project
 
 
+def attach_project_workspace(
+    session: Session,
+    *,
+    project: Project,
+    runtime: RuntimePort,
+    actor: str = "you",
+) -> Project:
+    """Attach an existing local project to a new Herdr workspace.
+
+    Used when a project was registered outside a Herdr pane and later needs
+    live agents. It does not duplicate the project or its agents.
+    """
+    path = Path(project.cwd).expanduser().resolve()
+    if not path.is_dir():
+        raise OrchestrationError(f"project directory does not exist: {path}")
+    workspace = runtime.workspace_create(path, project.slug)
+    project.workspace_id = workspace.workspace_id
+    notes = dict(project.notes or {})
+    notes["root_pane_id"] = workspace.pane_id
+    notes["tab_id"] = workspace.tab_id
+    project.notes = notes
+    session.flush()
+    emit(
+        session,
+        "PROJECT_WORKSPACE_ATTACHED",
+        aggregate_type="project",
+        aggregate_id=project.id,
+        project_id=project.id,
+        actor=actor,
+        payload={
+            "workspace_id": workspace.workspace_id,
+            "root_pane_id": workspace.pane_id,
+        },
+    )
+    return project
+
+
 def create_task(
     session: Session,
     *,
@@ -247,12 +284,16 @@ def assign_task(
     if not pane_id:
         root_pane = (project.notes or {}).get("root_pane_id", "w-test:p1")
         pane_id = runtime.pane_split(root_pane, direction="right").pane_id
-        agent.herdr_pane_id = pane_id
+        if runtime.persistent_refs:
+            agent.herdr_pane_id = pane_id
+    agent_name = agent.herdr_agent_name or agent.name
     if not agent.herdr_agent_name:
         info = runtime.agent_start(agent.name, agent.kind, pane_id)
-        agent.herdr_agent_name = info.name
-        agent.herdr_session_ref = info.session_ref
-        agent.status = info.status or "idle"
+        agent_name = info.name
+        if runtime.persistent_refs:
+            agent.herdr_agent_name = info.name
+            agent.herdr_session_ref = info.session_ref
+            agent.status = info.status or "idle"
 
     run = TaskRun(
         id=next_id(session, "RUN"),
@@ -260,9 +301,9 @@ def assign_task(
         agent_id=agent.id,
         attempt=task.attempt + 1,
         status="assigned",
-        herdr_pane_id=pane_id,
-        herdr_agent_name=agent.herdr_agent_name,
-        herdr_session_ref=agent.herdr_session_ref,
+        herdr_pane_id=pane_id if runtime.persistent_refs else None,
+        herdr_agent_name=agent_name if runtime.persistent_refs else None,
+        herdr_session_ref=agent.herdr_session_ref if runtime.persistent_refs else None,
     )
     session.add(run)
     session.flush()
@@ -293,7 +334,7 @@ def assign_task(
     )
     try:
         runtime.agent_prompt(
-            agent.name,
+            agent_name,
             prompt_text,
             wait=True,
             timeout_ms=settings.agent_timeout_ms,

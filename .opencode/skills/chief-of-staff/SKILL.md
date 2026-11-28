@@ -23,6 +23,7 @@ Read `docs/03-tech-design.md` for diagrams and detailed design; `docs/01-operati
 uv run cos init
 uv run cos project add "Restaurant Management" ..\restaurant_management
 uv run cos project list
+uv run cos project attach PROJECT-0001       # from a Herdr pane, for projects added outside Herdr
 uv run cos agent list --project PROJECT-0001
 uv run cos task create PROJECT-0001 "Title" --criteria "Tests pass"
 uv run cos pm cycle --project PROJECT-0001

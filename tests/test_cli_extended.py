@@ -3,6 +3,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from cos.cli import app
+from cos.runtime.fake import FakeRuntime
 
 
 def _env(tmp_path: Path, monkeypatch):
@@ -84,3 +85,32 @@ def test_extended_cli_workflow(tmp_path: Path, monkeypatch):
     monitor = runner.invoke(app, ["monitor", "--once"])
     assert monitor.exit_code == 0, monitor.output
     assert "Monitor stats" in monitor.output
+
+
+def test_project_attach_requires_herdr_pane(tmp_path: Path, monkeypatch):
+    _env(tmp_path, monkeypatch)
+    runner = CliRunner()
+    runner.invoke(app, ["init"])
+    cwd = tmp_path / "attach-ext"
+    cwd.mkdir()
+    runner.invoke(app, ["project", "add", "Attach", str(cwd)])
+
+    result = runner.invoke(app, ["project", "attach", "PROJECT-0001"])
+    assert result.exit_code != 0
+    assert "requires a Herdr pane" in result.output
+
+
+def test_project_attach_with_runtime(tmp_path: Path, monkeypatch):
+    _env(tmp_path, monkeypatch)
+    monkeypatch.setattr("cos.cli._runtime", lambda _settings: FakeRuntime())
+    runner = CliRunner()
+    runner.invoke(app, ["init"])
+    cwd = tmp_path / "attach-ext"
+    cwd.mkdir()
+    runner.invoke(app, ["project", "add", "Attach", str(cwd)])
+
+    result = runner.invoke(app, ["project", "attach", "PROJECT-0001"])
+    assert result.exit_code == 0, result.output
+    assert "workspace w-test" in result.output
+    alias = runner.invoke(app, ["agent", "attach", "PROJECT-0001"])
+    assert alias.exit_code == 0, alias.output

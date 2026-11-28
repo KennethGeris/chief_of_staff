@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 from cos.agents.registry import seed_global_agent
 from cos.config import Settings
 from cos.db.base import utcnow
-from cos.db.models import Agent, Event, ExecutionBudget
+from cos.db.models import Agent, Event, ExecutionBudget, Project
 from cos.db.session import engine_for, init_db, make_session_factory
 from cos.domain.enums import RiskLevel
 from cos.runtime.fake import FakeRuntime
-from cos.runtime.herdr import HerdrAdapter, HerdrContextError
+from cos.runtime.herdr import HerdrAdapter, HerdrContextError, HerdrError
 from cos.runtime.socket_client import HerdrSocketClient
 from cos.services.budgets import attach_budget_to_project, ensure_budget
 from cos.services.governance import (
@@ -32,8 +32,10 @@ from cos.services.monitor import (
     HerdrEventSource,
     MonitorService,
 )
+from cos.services.errors import OrchestrationError
 from cos.services.orchestrator import (
     assign_task,
+    attach_project_workspace,
     block_task,
     cancel_task,
     collect_result,
@@ -147,6 +149,29 @@ def project_add(
             )
             attach_budget_to_project(session, project.id, budget.id)
     typer.echo(f"Registered {project.id} {project.slug} at {project.cwd}")
+
+
+@project_app.command("attach")
+@agent_app.command("attach")
+def project_attach(project_id: str) -> None:
+    """Create a Herdr workspace for an already-registered project."""
+    settings = Settings()
+    runtime = _runtime(settings)
+    if runtime is None:
+        raise typer.BadParameter("project attach requires a Herdr pane")
+    with _db(settings) as session:
+        project = session.get(Project, project_id)
+        if project is None:
+            raise typer.BadParameter(f"project not found: {project_id}")
+        try:
+            attached = attach_project_workspace(
+                session, project=project, runtime=runtime
+            )
+        except (HerdrError, OrchestrationError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
+    typer.echo(
+        f"Attached {attached.id} {attached.slug} to workspace {attached.workspace_id}"
+    )
 
 
 @project_app.command("list")
