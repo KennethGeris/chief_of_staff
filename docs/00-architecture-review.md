@@ -38,12 +38,12 @@ The control plane is split into layers:
 
 ## Build status — all phases complete
 
-The user asked to build all phases before review. The following are implemented and covered by tests (62 passing):
+The user asked to build all phases before review. The following are implemented and covered by tests (64 passing):
 
 - **Phase 1 — Foundation:** SQLite schema (19 tables), Alembic baseline, event/audit log, task state machine, CLI, minimal API, runtime guard, project-scoped packets, result validation, approvals, daily brief.
 - **Phase 2 — Multi-project operations:** per-project PM and specialists, budgets with run/minute/token accounting, four-layer memory with Markdown rendering, strict result validation, worktree/container isolation plans, dependency- and capacity-aware scheduler, monitor with Herdr socket client and `events_lost` recovery.
 - **Phase 3 — Interfaces:** full CLI command tree (`task`, `project`, `agent`, `pm`, `memory`, `budget`, `approval`, `event`, `monitor`, `ui`), expanded FastAPI endpoints, server-rendered dashboard at `/ui`.
-- **Phase 4 — Tests:** 62 tests across all services, routes, CLI, socket protocol, migrations, and task machine.
+- **Phase 4 — Tests:** 64 tests across all services, routes, CLI, socket protocol, migrations, and task machine.
 - **Phase 5 — Handoff:** formal technical design with Mermaid diagrams in `docs/03-tech-design.md`, operational guide in `docs/01-operations.md`, protocol/API guide in `docs/02-protocol-and-api.md`, five project-scoped OpenCode skills under `.opencode/skills/`, and a Docker image with `./app start` launcher.
 
 Live verification from inside a Herdr pane is still required (see the operations guide); the current session lacks `HERDR_ENV=1`.

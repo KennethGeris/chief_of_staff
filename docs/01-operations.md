@@ -157,12 +157,17 @@ Outside Herdr the monitor uses `FakeEventSource` and is safe for smoke tests but
 uv run cos ui --host 127.0.0.1 --port 8765
 ```
 
-Open `http://127.0.0.1:8765/ui`. It auto-refreshes every 30 seconds and shows projects, task board, agents, pending approvals, budgets, recent runs, and recent events. See `docs/02-protocol-and-api.md` for the JSON API surface.
+Open `http://127.0.0.1:8765/ui`. The console is project-first: the left sidebar lists registered projects with open-task counts, and the main panel changes with the selection.
+
+- **Overview** — short orchestration guide, project cards, global task board, approval queue, agents, runs, events and budgets. Add a project here with `+ Add project`.
+- **Project view** (`/ui?project=PROJECT-0001`) — project details, scoped task board and agents, plus an `Orchestrate` bar with: new task, PM cycle, schedule ready, memory note and approval request. Each approval has an inline Grant/Reject control; each non-terminal task has a status control limited to valid state-machine transitions.
+
+The page auto-refreshes every 30 seconds unless a form field is focused. All actions call the same JSON endpoints documented in `docs/02-protocol-and-api.md`; no separate dashboard backend is involved. Live agent execution still requires a host Herdr pane, so this screen is for deterministic planning, assignment, approvals and review.
 
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 62 passed, 1 deprecation warning
+uv run pytest -q                       # 64 passed, 1 deprecation warning
 uv run cos --help
 uv run cos task create --help
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration

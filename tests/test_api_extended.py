@@ -124,6 +124,44 @@ def test_approval_request_endpoint(session, project):
         _clear()
 
 
+def test_project_console_navigation(session, project):
+    client = _client(session)
+    try:
+        overview = client.get("/ui")
+        assert overview.status_code == 200
+        assert f'href="/ui?project={project.id}"' in overview.text
+        assert "How orchestration works" in overview.text
+        assert "Add project" in overview.text
+
+        detail = client.get("/ui", params={"project": project.id})
+        assert detail.status_code == 200
+        assert project.name in detail.text
+        assert "Orchestrate" in detail.text
+        assert "Task board" in detail.text
+        assert 'data-url="/tasks"' in detail.text
+    finally:
+        _clear()
+
+
+def test_project_registration_endpoint(session, tmp_path):
+    target = tmp_path / "new-pilot"
+    target.mkdir()
+    client = _client(session)
+    try:
+        created = client.post(
+            "/projects",
+            json={"name": "New Pilot", "cwd": str(target), "max_runs": 5},
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["slug"] == "new-pilot"
+        duplicate = client.post(
+            "/projects", json={"name": "New Pilot", "cwd": str(target)}
+        )
+        assert duplicate.status_code == 400
+    finally:
+        _clear()
+
+
 def test_transition_endpoint_rejects_invalid_transition(session, project):
     create_task(session, project_id=project.id, title="No skip")
     client = _client(session)

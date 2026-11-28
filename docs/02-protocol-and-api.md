@@ -131,9 +131,10 @@ Start with `uv run cos ui` (or `uvicorn cos.main:app`). All endpoints are local-
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Liveness |
-| GET | `/ui` | Server-rendered dashboard |
+| GET | `/ui` | Server-rendered project console; optional `project=<id>` selects a project view |
 | GET | `/state` | Projects, tasks, agents, approvals, budgets |
 | GET | `/projects` | Registered projects |
+| POST | `/projects` | Register a local directory (same behavior as `cos project add`) |
 | GET | `/tasks` | Optional `project_id`, `status` filters |
 | POST | `/tasks` | Create an inbox task |
 | POST | `/tasks/{id}/dependencies` | Add a blocking dependency |

@@ -13,7 +13,7 @@ Local-first orchestration platform for multiple projects, persistent PM agents, 
 ```powershell
 uv sync
 uv run cos init
-uv run pytest -q        # 62 tests
+uv run pytest -q        # 64 tests
 uv run cos ui           # local dashboard at http://127.0.0.1:8765/ui
 ```
 
@@ -29,5 +29,9 @@ The repo includes the same `./app` launcher pattern used by the restaurant manag
 ```
 
 From Git Bash/WSL, use `./app.sh` instead of `./app`. The container persists state in `./state` and mounts the pilot repos under `/workspaces/...` read-only. Live Herdr control still belongs in a host Herdr pane; use `./app local` for that workflow.
+
+## Dashboard
+
+`http://127.0.0.1:8765/ui` is a project-first console. Pick a project in the sidebar to see its task board, agents, budget, memory, runs and approvals. From that screen you can register projects, create tasks, run a PM cycle, schedule ready tasks, decide approvals, advance tasks, and store memory notes. Live agent execution still requires a Herdr pane; the screen drives the deterministic core and `cos monitor --once` ingests results on the host.
 
 Run from inside a Herdr pane when you want live agent control. Outside Herdr, the runtime adapter refuses control commands; unit tests use a fake runtime. Live Herdr setup requires `herdr integration install opencode` from a managed pane.

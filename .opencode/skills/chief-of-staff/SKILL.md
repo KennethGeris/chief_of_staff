@@ -37,6 +37,10 @@ uv run cos ui
 
 `./app start` (PowerShell) or `./app.sh start` (Git Bash/WSL) builds and starts the dashboard/API container at `http://127.0.0.1:8765/ui`. Use `./app cli <args>` to run `cos` inside it, `./app logs` to follow output, and `./app down` to remove it. The container has no Herdr CLI/socket access; live agent control still uses a host Herdr pane and `./app local`.
 
+## Dashboard orchestration
+
+`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. Its `Orchestrate` bar can create tasks, run a PM cycle, schedule ready tasks, store memory notes and request approvals. Approvals are decided inline by a human; task status controls only offer valid transitions from `task_machine`. These actions call the same JSON endpoints as the CLI. Live agent execution still requires a host Herdr pane and `cos monitor --once`.
+
 ## Guardrails
 
 1. Keep everything local: no GitHub remote, push, Actions, or modification of pilot repos' git state.

@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator
 from datetime import timedelta
 from functools import lru_cache
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
@@ -26,12 +27,14 @@ from cos.services.governance import (
     request_approval,
     seed_rules,
 )
+from cos.services.errors import OrchestrationError
 from cos.services.memory import get_memory, render_scope, write_memory
 from cos.services.orchestrator import (
     create_task,
     list_pending_approvals,
     list_projects,
     list_tasks,
+    register_project,
     transition_task,
 )
 from cos.services.pm import run_pm_cycle
@@ -67,6 +70,15 @@ def _runtime(settings: Settings) -> HerdrAdapter | FakeRuntime:
     if os.environ.get("HERDR_ENV") == "1" and os.environ.get("HERDR_PANE_ID"):
         return HerdrAdapter(settings.herdr_bin, agent_timeout_ms=settings.agent_timeout_ms)
     return FakeRuntime()
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    cwd: str
+    description: str | None = None
+    owner: str | None = None
+    slug: str | None = None
+    max_runs: int | None = None
 
 
 class TaskCreate(BaseModel):
@@ -139,8 +151,8 @@ def health() -> dict[str, str]:
 
 
 @app.get("/ui", response_class=HTMLResponse)
-def dashboard(session: Session = Depends(get_session)) -> str:
-    return render_dashboard(session)
+def dashboard(project: str | None = None, session: Session = Depends(get_session)) -> str:
+    return render_dashboard(session, project_id=project)
 
 
 @app.get("/state")
@@ -212,6 +224,33 @@ def projects(session: Session = Depends(get_session)) -> list[dict]:
         }
         for p in list_projects(session)
     ]
+
+
+@app.post("/projects", status_code=201)
+def post_project(payload: ProjectCreate, session: Session = Depends(get_session)) -> dict:
+    settings = Settings()
+    runtime = _runtime(settings)
+    if not isinstance(runtime, HerdrAdapter):
+        runtime = None
+    try:
+        project = register_project(
+            session,
+            name=payload.name,
+            cwd=Path(payload.cwd),
+            description=payload.description,
+            owner=payload.owner,
+            slug=payload.slug,
+            runtime=runtime,
+            settings=settings,
+        )
+        if payload.max_runs is not None:
+            budget = ensure_budget(
+                session, scope_type="project", scope_id=project.id, max_runs=payload.max_runs
+            )
+            attach_budget_to_project(session, project.id, budget.id)
+    except OrchestrationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"id": project.id, "slug": project.slug, "cwd": project.cwd}
 
 
 @app.get("/tasks")
