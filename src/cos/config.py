@@ -17,7 +17,10 @@ class Settings(BaseSettings):
 
     root: Path = Field(default_factory=lambda: _REPO_ROOT)
     state_dir: Path = Field(default_factory=lambda: _REPO_ROOT / "state")
-    db_path: Path = Field(default_factory=lambda: _REPO_ROOT / "state" / "cos.db")
+    # Nested path avoids stale Docker Desktop bind-mount handles on Windows.
+    db_path: Path = Field(
+        default_factory=lambda: _REPO_ROOT / "state" / "db" / "cos.db"
+    )
     herdr_bin: str = "herdr"
     default_agent_kind: str = "opencode"
     agent_timeout_ms: int = 120_000

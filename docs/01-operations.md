@@ -8,7 +8,7 @@ uv run cos init
 uv run pytest -q
 ```
 
-`cos init` creates `state/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, and `memory` directories. All state is local to `state/` under the app root. There is no remote or CI configured in this app.
+`cos init` creates `state/db/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, and `memory` directories. All state is local to `state/` under the app root. There is no remote or CI configured in this app.
 
 Configuration is read from `COS_*` environment variables (or a local `.env`):
 
@@ -44,7 +44,7 @@ The container:
 
 - Uses Python 3.12 with `uv` and installs only the locked production dependencies.
 - Runs `alembic upgrade head` and `cos init` on every start via `docker-entrypoint.sh`; both are idempotent.
-- Persists `state/cos.db`, messages, results, memory, and briefings through a bind mount at `./state:/app/state`.
+- Persists `state/db/cos.db`, messages, results, memory, and briefings through a bind mount at `./state:/app/state`.
 - Mounts the pilot repos read-only at `/workspaces/restaurant_management` and `/workspaces/stock_trader`.
 - Serves `cos ui --host 0.0.0.0 --port 8765` and exposes `/health`.
 
@@ -55,7 +55,7 @@ When registering projects from inside the container, use the container paths:
 ./app cli project add "Stock Trader" /workspaces/stock_trader
 ```
 
-Do not mix host Windows paths and container paths in the same `state/cos.db`; use separate state directories if you need both views. To let container-side agents write to a pilot repo, edit `docker-compose.yml` and remove the `:ro` mount flag for that repo. Nothing in the container pushes to git.
+Do not mix host Windows paths and container paths in the same `state/db/cos.db`; use separate state directories if you need both views. To let container-side agents write to a pilot repo, edit `docker-compose.yml` and remove the `:ro` mount flag for that repo. Nothing in the container pushes to git.
 
 The container intentionally has no Herdr CLI or socket access. Live agent control still runs from a host Herdr pane (`./app local`, then `herdr integration install opencode`). This keeps `HERDR_ENV` and `HERDR_PANE_ID` enforcement intact.
 

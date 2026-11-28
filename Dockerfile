@@ -20,7 +20,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     UV_LINK_MODE=copy \
     COS_ROOT=/app \
     COS_STATE_DIR=/app/state \
-    COS_DB_PATH=/app/state/cos.db \
+    COS_DB_PATH=/app/state/db/cos.db \
     COS_HERDR_BIN=herdr \
     COS_DEFAULT_AGENT_KIND=opencode
 

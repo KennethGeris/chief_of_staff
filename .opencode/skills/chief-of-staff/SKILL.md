@@ -11,7 +11,7 @@ This project is a local-first orchestration platform rooted at the current repos
 
 - The deterministic Python core owns state, transitions, policy, budgets, and audit.
 - `HerdrAdapter` and `HerdrSocketClient` are transports only. Herdr is not an approval authority or a security sandbox.
-- SQLite (`state/cos.db`) is the source of truth. Markdown under `state/memory/` is a human-readable projection.
+- SQLite (`state/db/cos.db`) is the source of truth. Markdown under `state/memory/` is a human-readable projection.
 - Work is exchanged as validated JSON files (`TASK_ASSIGNED` packets, `TASK_COMPLETED` results, `PM_PLAN` plans). Never scrape terminal output for deliverables.
 - Specialist agents are named per project (for example `dev-platoric`, `dev-stock`) so contexts do not bleed across projects.
 

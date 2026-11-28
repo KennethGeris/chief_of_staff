@@ -11,7 +11,7 @@ services:
     environment:
       COS_ROOT: /app
       COS_STATE_DIR: /app/state
-      COS_DB_PATH: /app/state/cos.db
+      COS_DB_PATH: /app/state/db/cos.db
       COS_HERDR_BIN: herdr
       COS_DEFAULT_AGENT_KIND: opencode
       COS_AGENT_TIMEOUT_MS: ${COS_AGENT_TIMEOUT_MS:-120000}

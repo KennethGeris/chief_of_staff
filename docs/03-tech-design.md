@@ -38,7 +38,7 @@ flowchart LR
     PANE --> RES[(state/results/*.json)]
     CORE --> VAL[Result validation]
     VAL --> RES
-    CORE --> DB[(state/cos.db SQLite)]
+    CORE --> DB[(state/db/cos.db SQLite)]
     CORE --> MEM[(state/memory/*.md)]
     HD -. NDJSON socket events .-> MON[Event monitor]
     MON --> CORE
