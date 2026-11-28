@@ -1,0 +1,43 @@
+---
+name: Chief of Staff
+description: Use when working on the local Chief of Staff orchestration platform, its architecture, CLI, API, runtime adapters, or agent workflow.
+---
+
+# Chief of Staff platform
+
+This project is a local-first orchestration platform at `<app-root>`. It manages multiple projects with one Global CoS agent, a persistent PM agent per project, and per-project specialist agent instances.
+
+## Architecture in one page
+
+- The deterministic Python core owns state, transitions, policy, budgets, and audit.
+- `HerdrAdapter` and `HerdrSocketClient` are transports only. Herdr is not an approval authority or a security sandbox.
+- SQLite (`state/cos.db`) is the source of truth. Markdown under `state/memory/` is a human-readable projection.
+- Work is exchanged as validated JSON files (`TASK_ASSIGNED` packets, `TASK_COMPLETED` results, `PM_PLAN` plans). Never scrape terminal output for deliverables.
+- Specialist agents are named per project (for example `dev-platoric`, `dev-stock`) so contexts do not bleed across projects.
+
+Read `docs/03-tech-design.md` for diagrams and detailed design; `docs/01-operations.md` for runbooks; and `docs/02-protocol-and-api.md` for wire formats.
+
+## Command map
+
+```powershell
+uv run cos init
+uv run cos project add "Restaurant Management" ..\restaurant_management
+uv run cos project list
+uv run cos agent list --project PROJECT-0001
+uv run cos task create PROJECT-0001 "Title" --criteria "Tests pass"
+uv run cos pm cycle --project PROJECT-0001
+uv run cos task schedule --project PROJECT-0001
+uv run cos task collect TASK-0003 --strict
+uv run cos task review TASK-0003 --approve --by you
+uv run cos monitor --once
+uv run cos ui
+```
+
+## Guardrails
+
+1. Keep everything local: no GitHub remote, push, Actions, or modification of pilot repos' git state.
+2. Run `uv run pytest -q` after code changes; migrations must upgrade cleanly from an empty DB.
+3. High-risk actions require human approval through `cos approval`. Agents cannot decide their own approvals.
+4. Do not bypass `RuntimePort`, `task_machine`, `event_bus`, `collect_result`, or budget checks.
+5. Live Herdr control requires `HERDR_ENV=1` and `HERDR_PANE_ID`; outside Herdr, control commands are intentionally refused.
+6. Register pilot repos only as work directories; they are read-only with respect to git operations.
