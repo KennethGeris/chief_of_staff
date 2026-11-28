@@ -29,7 +29,10 @@ uv run cos task create PROJECT-0001 "Title" --criteria "Tests pass"
 uv run cos pm cycle --project PROJECT-0001
 uv run cos task schedule --project PROJECT-0001
 uv run cos task collect TASK-0003 --strict
-uv run cos task review TASK-0003 --approve --by you
+uv run cos task review TASK-0003 --approve --reviewer you
+uv run cos eval report --project PROJECT-0001
+uv run cos eval task TASK-0003 --json
+uv run cos selfcheck
 uv run cos monitor --once
 uv run cos ui
 ```
@@ -40,12 +43,12 @@ uv run cos ui
 
 ## Dashboard orchestration
 
-`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. The simplified flow is **Create task → Schedule → Review → Done**: newly created tasks go straight to Ready, the PM cycle is hidden from the screen, and each task row has at most one contextual action. `Orchestrate` also stores memory notes and requests approvals; approvals are decided inline by a human. Results are persisted across the 30-second auto-refresh so they are never silently lost. These actions call the same JSON endpoints as the CLI. With `COS_RUNTIME=model`, Schedule runs the configured model and moves tasks to Review immediately; with `auto`, it is a dry run unless launched from a Herdr pane.
+`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. The simplified flow is **Create task → Schedule → Review → Done**: newly created tasks go straight to Ready, the PM cycle is hidden from the screen, and each task row has at most one contextual action. `Orchestrate` also stores memory notes and requests approvals; approvals are decided inline by a human. Results are persisted across the 30-second auto-refresh so they are never silently lost. The Evaluation card shows stored scores and recurring lessons; the Complete action calls `/tasks/<id>/review` so UI reviews feed the learning loop. These actions call the same JSON endpoints as the CLI. With `COS_RUNTIME=model`, Schedule runs the configured model and moves tasks to Review immediately; with `auto`, it is a dry run unless launched from a Herdr pane.
 
 ## Guardrails
 
 1. Keep everything local: no GitHub remote, push, Actions, or modification of pilot repos' git state.
-2. Run `uv run pytest -q` after code changes; migrations must upgrade cleanly from an empty DB.
+2. Run `uv run pytest -q` and `uv run cos selfcheck` after code changes; migrations must upgrade cleanly from an empty DB.
 3. High-risk actions require human approval through `cos approval`. Agents cannot decide their own approvals.
 4. Do not bypass `RuntimePort`, `task_machine`, `event_bus`, `collect_result`, or budget checks.
 5. Live Herdr control requires `HERDR_ENV=1` and `HERDR_PANE_ID`; outside Herdr, control commands are intentionally refused. The model runtime instead requires explicit `COS_RUNTIME=model` and never persists pane refs.

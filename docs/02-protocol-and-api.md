@@ -31,6 +31,33 @@ Agent names follow `[a-z][a-z0-9_-]{0,31}`. Herdr states are `idle`, `working`, 
 
 The prompt includes the validated task/PM packet and its JSON schema. The response must be a single JSON object; it is parsed, schema-validated, and written to the packet's result path. `RuntimePort.auto_collect` tells `assign_task` to collect that file immediately, so the task reaches Review without Herdr events. The model has no filesystem or shell tools; `files_changed` should normally be empty.
 
+## Evaluation and learning protocol
+
+Human review writes `task.validation.evaluation` with schema `task_evaluation.v1`:
+
+```json
+{
+  "schema": "task_evaluation.v1",
+  "task_id": "TASK-0003",
+  "project_id": "PROJECT-0001",
+  "approved": true,
+  "score": 88,
+  "grade": "B",
+  "signals": {
+    "validation_ok": true,
+    "acceptance_criteria": "1/1",
+    "validation_steps": 1,
+    "remaining_issues": 0,
+    "warnings": 0,
+    "review_feedback_present": false
+  },
+  "lessons": ["This packet shape produced an accepted result."],
+  "reviewed_at": "2026-11-28T00:00:00+00:00"
+}
+```
+
+The same review emits `TASK_EVALUATED` with only score/grade/feedback-presence fields. A project-scoped memory keyed `eval-<TASK>` contains the lessons and is included in future `TASK_ASSIGNMENT` packets through the existing `scoped_memory` path. Reviewer note text is not persisted in that memory or in the review event; only the fact that feedback was supplied affects the score.
+
 ## Herdr socket protocol (herdr 0.9.5, protocol 22)
 
 `src/cos/runtime/socket_client.py` implements newline-delimited JSON over the path in `HERDR_SOCKET_PATH` (Windows named pipe or Unix domain socket). No third-party dependency is required; a background thread provides real read timeouts.
@@ -146,6 +173,7 @@ Start with `uv run cos ui` (or `uvicorn cos.main:app`). All endpoints are local-
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Liveness |
+| GET | `/selfcheck` | Local integrity report (no network calls) |
 | GET | `/ui` | Server-rendered project console; optional `project=<id>` selects a project view |
 | GET | `/state` | Projects, tasks, agents, approvals, budgets |
 | GET | `/projects` | Registered projects |
@@ -153,9 +181,11 @@ Start with `uv run cos ui` (or `uvicorn cos.main:app`). All endpoints are local-
 | GET | `/tasks` | Optional `project_id`, `status` filters |
 | POST | `/tasks` | Create a task and move it straight to Ready (dashboard flow) |
 | POST | `/tasks/{id}/prepare` | Compressed Inbox/Planned → Ready action used by the simplified console |
+| POST | `/tasks/{id}/review` | Human approve/reject; records evaluation and learning memory |
 | POST | `/tasks/{id}/dependencies` | Add a blocking dependency |
 | POST | `/tasks/{id}/transition` | Direct state transition (state machine enforced) |
-| GET | `/events?limit=50` | Recent audit events |
+| GET | `/events?limit=50` | Recent audit events, including `TASK_EVALUATED` |
+| GET | `/evaluation?project_id=&task_id=` | Evaluation summary or one task's evaluation record |
 | POST | `/pm/cycle` | Run PM triage; retained for CLI/API, hidden in the dashboard |
 | POST | `/schedule` | Dependency/capacity-aware assignment |
 | GET | `/memory?scope=&scope_id=&key=` | Read memory entries |

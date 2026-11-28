@@ -19,6 +19,7 @@ from cos.db.models import (
     TaskRun,
 )
 from cos.domain.enums import TaskStatus
+from cos.services.evaluation import project_learning_summary
 
 _CSS = """
 :root { color-scheme:dark; --bg:#0f141b; --side:#0b1016; --panel:#171e28;
@@ -265,7 +266,7 @@ _NEXT_ACTION: dict[str, tuple[str, str, str]] = {
     "planned": ("/prepare", None, "Prepare"),
     "assigned": ("/transition", "running", "Start"),
     "running": ("/transition", "review", "Review"),
-    "review": ("/transition", "completed", "Complete"),
+    "review": ("/review", None, "Complete"),
     "blocked": ("/transition", "ready", "Retry"),
     "failed": ("/transition", "ready", "Retry"),
     "approval_required": ("/transition", "running", "Resume"),
@@ -334,6 +335,7 @@ def render_dashboard(session: Session, project_id: str | None = None) -> str:
             .order_by(MemoryEntry.key)
         ).all()
     ) if selected else []
+    learning = project_learning_summary(session, selected.id) if selected else None
 
     counts = _counts(all_tasks)
     project_counts = {p.id: 0 for p in projects}
@@ -438,7 +440,7 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
 <li><b>Review</b> the result and decide any <b>pending approvals</b> here.</li>
 <li><b>Complete</b> the task when it looks right.</li>
 </ol>
-<p class="muted" style="margin:12px 0 0">Live agent execution needs a Herdr pane. This screen drives the deterministic core; use <code>cos monitor --once</code> on the host to ingest agent results.</p>
+<p class="muted" style="margin:12px 0 0">With <code>COS_RUNTIME=model</code>, Schedule runs the configured model and moves work straight to Review. With <code>auto</code>, this screen keeps the deterministic dry run; live Herdr control stays host-only.</p>
 </section>"""
         project_cards = "".join(
             f'<a class="card" style="display:block" href="/ui?project={_e(p.id)}">'
@@ -463,7 +465,10 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
         else:
             suffix, status, label = action
             url = f"/tasks/{_e(task.id)}{suffix}"
-            fields = [] if suffix == "/prepare" else [("status", status, "string")]
+            if suffix == "/review":
+                fields = [("approve", True, "bool"), ("reviewer", "you", "string")]
+            else:
+                fields = [] if suffix == "/prepare" else [("status", status, "string")]
             next_cell = _action_form(url, label, fields, cls="btn small")
         cells = [
             f"<code>{_e(task.id)}</code>",
@@ -537,6 +542,26 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
         memory_card = f"""<section class="card"><h2>Project memory</h2>
 {_table(['Key','Note'],memory_rows,'No notes stored for this project.')}</section>"""
 
+    evaluation_rows = []
+    if learning:
+        for item in learning["latest"]:
+            evaluation_rows.append([
+                f"<code>{_e(item['task_id'])}</code>",
+                f"{_e(item['score'])}/100 ({_e(item['grade'])})",
+                _e("accepted" if item["approved"] else "rejected"),
+                _e(item["lesson"]),
+            ])
+    average = learning["average_score"] if learning else None
+    average_text = f"average {average}/100" if average is not None else "no reviews yet"
+    common = "".join(
+        f"<li>{_e(lesson)}</li>" for lesson in (learning or {}).get("common_lessons", [])
+    )
+    evaluation_card = ""
+    if selected:
+        evaluation_card = f"""<section class="card"><h2>Evaluation <span class="hint">{_e(average_text)}</span></h2>
+{_table(['Task','Score','Outcome','Lesson'],evaluation_rows,'No evaluations recorded yet. Complete a review to start learning.')}
+{('<ul>' + common + '</ul>') if common else ''}</section>"""
+
     hero = ""
     if selected:
         description = f'<p class="muted">{_e(selected.description)}</p>' if selected.description else ""
@@ -548,7 +573,7 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
         part for part in (
             notice, hero, actions, guide if not selected else "",
             overview_cards if not selected else "", board, approval_card,
-            agent_card, memory_card, run_card, event_card, budget_card,
+            agent_card, memory_card, evaluation_card, run_card, event_card, budget_card,
         ) if part
     )
 

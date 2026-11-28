@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,6 +23,7 @@ from cos.runtime.fake import FakeRuntime
 from cos.runtime.herdr import HerdrAdapter, HerdrContextError, HerdrError
 from cos.runtime.socket_client import HerdrSocketClient
 from cos.services.budgets import attach_budget_to_project, ensure_budget
+from cos.services.evaluation import evaluation_for_task, project_learning_summary
 from cos.services.governance import (
     decide_approval,
     expire_approvals,
@@ -53,6 +55,7 @@ from cos.services.orchestrator import (
 )
 from cos.services.pm import run_pm_cycle
 from cos.services.scheduler import add_dependency, schedule_ready_tasks
+from cos.services.selfcheck import run_selfcheck, write_selfcheck_report
 
 app = typer.Typer(no_args_is_help=True, help="Chief of Staff orchestration CLI")
 task_app = typer.Typer(no_args_is_help=True, help="Task lifecycle commands")
@@ -64,6 +67,7 @@ memory_app = typer.Typer(no_args_is_help=True, help="Memory commands")
 budget_app = typer.Typer(no_args_is_help=True, help="Execution budget commands")
 pm_app = typer.Typer(no_args_is_help=True, help="Project manager commands")
 event_app = typer.Typer(no_args_is_help=True, help="Audit event commands")
+eval_app = typer.Typer(no_args_is_help=True, help="Evaluation and learning commands")
 
 app.add_typer(task_app, name="task")
 app.add_typer(project_app, name="project")
@@ -74,6 +78,7 @@ app.add_typer(memory_app, name="memory")
 app.add_typer(budget_app, name="budget")
 app.add_typer(pm_app, name="pm")
 app.add_typer(event_app, name="event")
+app.add_typer(eval_app, name="eval")
 
 
 @contextmanager
@@ -326,9 +331,17 @@ def task_review(
     settings = Settings()
     with _db(settings) as session:
         task = review_task(
-            session, task_id=task_id, approve=approve, reviewer=reviewer, note=note
+            session,
+            task_id=task_id,
+            approve=approve,
+            reviewer=reviewer,
+            note=note,
+            settings=settings,
         )
-    typer.echo(f"{task.id} is {task.status}")
+    evaluation = (task.validation or {}).get("evaluation") or {}
+    score = evaluation.get("score")
+    suffix = f" (score {score}/100)" if score is not None else ""
+    typer.echo(f"{task.id} is {task.status}{suffix}")
 
 
 @task_app.command("block")
@@ -517,6 +530,78 @@ def event_list(limit: int = typer.Option(20, min=1)) -> None:
         events = session.scalars(select(Event).order_by(Event.sequence.desc()).limit(limit)).all()
         for event in events:
             typer.echo(f"{event.sequence}\t{event.event_type}\t{event.aggregate_id}\t{event.actor}")
+
+
+@app.command("selfcheck")
+def selfcheck_command(
+    as_json: bool = typer.Option(False, "--json", help="Print the full JSON report"),
+) -> None:
+    """Run local integrity checks and persist a JSON report."""
+    settings = Settings()
+    with _db(settings) as session:
+        report = run_selfcheck(settings, session)
+        path = write_selfcheck_report(settings, report)
+    if as_json:
+        typer.echo(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        status = "PASS" if report["ok"] else "FAIL"
+        typer.echo(f"Self-check {status}: {report['summary']}")
+    typer.echo(f"Report: {path}")
+    if not report["ok"]:
+        raise typer.Exit(code=1)
+
+
+@eval_app.command("report")
+def eval_report(
+    project: str | None = typer.Option(None, help="Project ID; omit for all projects"),
+    as_json: bool = typer.Option(False, "--json", help="Print full JSON summaries"),
+) -> None:
+    """Show stored evaluation scores and recurring lessons."""
+    settings = Settings()
+    with _db(settings) as session:
+        if project:
+            summaries = [project_learning_summary(session, project)]
+        else:
+            summaries = [
+                project_learning_summary(session, row.id)
+                for row in session.scalars(select(Project).order_by(Project.name)).all()
+            ]
+    if as_json:
+        typer.echo(json.dumps(summaries, indent=2, ensure_ascii=False))
+        return
+    if not summaries:
+        typer.echo("No projects registered.")
+        return
+    for summary in summaries:
+        average = summary["average_score"]
+        average_text = f"{average}/100" if average is not None else "-"
+        typer.echo(
+            f"{summary['project_id']}: {summary['evaluations']} evaluation(s), "
+            f"average {average_text}"
+        )
+        for lesson in summary["common_lessons"][:2]:
+            typer.echo(f"  - {lesson}")
+
+
+@eval_app.command("task")
+def eval_task(
+    task_id: str,
+    as_json: bool = typer.Option(False, "--json", help="Print the full evaluation"),
+) -> None:
+    """Show one task's evaluation record."""
+    settings = Settings()
+    with _db(settings) as session:
+        evaluation = evaluation_for_task(session, task_id)
+    if evaluation is None:
+        typer.echo(f"No evaluation recorded for {task_id}")
+        return
+    if as_json:
+        typer.echo(json.dumps(evaluation, indent=2, ensure_ascii=False))
+        return
+    typer.echo(
+        f"{task_id}: {evaluation['score']}/100 ({evaluation['grade']}), "
+        f"{'accepted' if evaluation['approved'] else 'rejected'}"
+    )
 
 
 @app.command("monitor")

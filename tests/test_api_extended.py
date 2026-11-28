@@ -1,10 +1,21 @@
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+import json
 
-from cos.domain.enums import TaskStatus
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from cos.db.models import Agent
+from cos.domain.enums import AgentRole, TaskStatus
 from cos.main import app, get_session
-from cos.services.orchestrator import create_task, transition_task
+from cos.runtime.fake import FakeRuntime
+from cos.services.orchestrator import (
+    assign_task,
+    collect_result,
+    create_task,
+    prepare_task,
+    transition_task,
+)
 
 
 def _client(session):
@@ -202,5 +213,78 @@ def test_prepare_endpoint_moves_planned_to_ready(session, project):
         response = client.post(f"/tasks/{task.id}/prepare")
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "ready"
+    finally:
+        _clear()
+
+
+def test_selfcheck_endpoint(session, settings, monkeypatch):
+    monkeypatch.setattr("cos.main.Settings", lambda: settings)
+    client = _client(session)
+    try:
+        response = client.get("/selfcheck")
+        assert response.status_code == 200, response.text
+        assert response.json()["schema"] == "selfcheck.v1"
+        assert response.json()["ok"] is True
+    finally:
+        _clear()
+
+
+def test_review_endpoint_records_evaluation(session, settings, project, monkeypatch):
+    monkeypatch.setattr("cos.main.Settings", lambda: settings)
+    task = create_task(
+        session,
+        project_id=project.id,
+        title="API review",
+        acceptance_criteria=["Result is structured"],
+    )
+    prepare_task(session, task.id)
+    agent = session.scalar(
+        select(Agent).where(
+            Agent.project_id == project.id, Agent.role == AgentRole.DEVELOPER.value
+        )
+    )
+    run = assign_task(
+        session,
+        task_id=task.id,
+        agent_id=agent.id,
+        runtime=FakeRuntime(),
+        settings=settings,
+    )
+    (settings.results_dir / f"{run.id}.json").write_text(
+        json.dumps(
+            {
+                "type": "TASK_COMPLETED",
+                "task_id": task.id,
+                "what_was_asked": "Result is structured",
+                "what_was_completed": "Result is structured",
+                "files_changed": [],
+                "validation_performed": ["checked schema"],
+                "remaining_issues": [],
+                "decision_needed": {"type": "none", "detail": ""},
+                "artifact_refs": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    collect_result(session, task_id=task.id, settings=settings)
+
+    client = _client(session)
+    try:
+        response = client.post(
+            f"/tasks/{task.id}/review",
+            json={"approve": True, "note": "private@example.com"},
+        )
+        assert response.status_code == 200, response.text
+        evaluation = response.json()["evaluation"]
+        assert evaluation["score"] >= 90
+        assert "private@example.com" not in json.dumps(evaluation)
+        by_task = client.get("/evaluation", params={"task_id": task.id})
+        assert by_task.status_code == 200
+        assert by_task.json()["task_id"] == task.id
+        summary = client.get("/evaluation", params={"project_id": project.id}).json()
+        assert summary["evaluations"] == 1
+        page = client.get("/ui", params={"project": project.id})
+        assert page.status_code == 200
+        assert "Evaluation" in page.text
     finally:
         _clear()

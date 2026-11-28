@@ -66,6 +66,8 @@ flowchart TB
         GOV[governance - rules and approvals]
         BUD[budgets - run/minute/token accounting]
         MEMSVC[memory - four scopes]
+        EVAL[evaluation - scoring and learning]
+        SELF[selfcheck - integrity reports]
         VAL[validation - result checks]
         ISO[isolation - execution plans]
         MON[monitor - event translation]
@@ -87,13 +89,15 @@ flowchart TB
     subgraph P[Persistence and files]
         MODELS[SQLAlchemy models - 19 tables]
         MIG[Alembic migrations]
-        FILES[(state: messages, results, memory, briefings)]
+        FILES[(state: messages, results, memory, briefings, evaluation)]
     end
 
     CLI --> ORCH
     API --> ORCH
     API --> PM
     API --> SCH
+    API --> EVAL
+    API --> SELF
     UI --> MODELS
     ORCH --> TM
     ORCH --> GOV
@@ -104,6 +108,10 @@ flowchart TB
     ORCH --> BUS
     PM --> SCH
     PM --> MEMSVC
+    ORCH --> EVAL
+    EVAL --> MEMSVC
+    EVAL --> BUS
+    CLI --> SELF
     SCH --> ORCH
     MON --> EVT
     MON --> ORCH
@@ -117,7 +125,7 @@ flowchart TB
     ORCH --> FILES
 ```
 
-Layer rules: interfaces never mutate domain state directly; services call `orchestrator` or `event_bus`; all Herdr interaction goes through `RuntimePort`; all socket interaction goes through `EventSourcePort`.
+Layer rules: interfaces never mutate domain state directly; services call `orchestrator` or `event_bus`; all Herdr interaction goes through `RuntimePort`; all socket interaction goes through `EventSourcePort`. Human review calls `evaluation.record_evaluation`, which only reads structured validation evidence, writes `task.validation.evaluation`, emits `TASK_EVALUATED`, and stores a sanitized project memory. Free-form reviewer notes are never copied into memory or events. `selfcheck` is read-only aside from its bounded JSON report under `state/evaluation/`.
 
 ## 4. Task lifecycle
 
@@ -409,7 +417,7 @@ On Windows the socket path is a named pipe; on Unix a domain socket. Both are op
 
 ## 14. Testing strategy
 
-73 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, model runtime selection and inline collection, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
+80 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, model runtime selection and inline collection, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, evaluation scoring, sanitized learning memory, self-check reporting, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
 
 ## 15. Agent skills
 

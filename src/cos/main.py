@@ -28,6 +28,7 @@ from cos.services.governance import (
     seed_rules,
 )
 from cos.services.errors import OrchestrationError
+from cos.services.evaluation import evaluation_for_task, project_learning_summary
 from cos.services.memory import get_memory, render_scope, write_memory
 from cos.services.orchestrator import (
     create_task,
@@ -36,10 +37,12 @@ from cos.services.orchestrator import (
     list_tasks,
     prepare_task,
     register_project,
+    review_task,
     transition_task,
 )
 from cos.services.pm import run_pm_cycle
 from cos.services.scheduler import add_dependency, schedule_ready_tasks
+from cos.services.selfcheck import run_selfcheck
 from cos.ui import render_dashboard
 
 app = FastAPI(title="Chief of Staff API", version="0.1.0")
@@ -144,9 +147,20 @@ class TransitionRequest(BaseModel):
     status: TaskStatus
 
 
+class ReviewRequest(BaseModel):
+    approve: bool = True
+    reviewer: str = "you"
+    note: str | None = None
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "chief-of-staff"}
+
+
+@app.get("/selfcheck")
+def selfcheck(session: Session = Depends(get_session)) -> dict:
+    return run_selfcheck(Settings(), session)
 
 
 @app.get("/ui", response_class=HTMLResponse)
@@ -298,6 +312,31 @@ def post_prepare(task_id: str, session: Session = Depends(get_session)) -> dict:
     return {"id": task.id, "status": task.status}
 
 
+@app.post("/tasks/{task_id}/review")
+def post_review(
+    task_id: str,
+    payload: ReviewRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    """Human review action; records an evaluation and learning memory."""
+    try:
+        task = review_task(
+            session,
+            task_id=task_id,
+            approve=payload.approve,
+            reviewer=payload.reviewer,
+            note=payload.note,
+            settings=Settings(),
+        )
+    except OrchestrationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "id": task.id,
+        "status": task.status,
+        "evaluation": (task.validation or {}).get("evaluation"),
+    }
+
+
 @app.post("/tasks/{task_id}/dependencies")
 def post_dependency(
     task_id: str, payload: DependencyCreate, session: Session = Depends(get_session)
@@ -336,6 +375,25 @@ def events(limit: int = 50, session: Session = Depends(get_session)) -> list[dic
             "payload": e.payload,
         }
         for e in rows
+    ]
+
+
+@app.get("/evaluation")
+def evaluation(
+    project_id: str | None = None,
+    task_id: str | None = None,
+    session: Session = Depends(get_session),
+) -> dict | list[dict]:
+    if task_id:
+        record = evaluation_for_task(session, task_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"no evaluation for {task_id}")
+        return record
+    if project_id:
+        return project_learning_summary(session, project_id)
+    return [
+        project_learning_summary(session, row.id)
+        for row in session.scalars(select(Project)).all()
     ]
 
 

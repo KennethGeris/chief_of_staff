@@ -43,6 +43,7 @@ class Settings(BaseSettings):
         (self.state_dir / "results").mkdir(parents=True, exist_ok=True)
         (self.state_dir / "briefings").mkdir(parents=True, exist_ok=True)
         (self.state_dir / "memory").mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "evaluation").mkdir(parents=True, exist_ok=True)
 
     @property
     def messages_dir(self) -> Path:
@@ -59,3 +60,7 @@ class Settings(BaseSettings):
     @property
     def memory_dir(self) -> Path:
         return self.state_dir / "memory"
+
+    @property
+    def evaluation_dir(self) -> Path:
+        return self.state_dir / "evaluation"

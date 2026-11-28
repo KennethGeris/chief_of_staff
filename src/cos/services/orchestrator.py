@@ -27,6 +27,7 @@ from cos.schemas.task import TaskResult
 from cos.services.budgets import check_budget, consume_run
 from cos.services.event_bus import emit
 from cos.services.errors import ApprovalRequiredError, OrchestrationError
+from cos.services.evaluation import record_evaluation
 from cos.services.governance import authorize
 from cos.services.isolation import plan_isolation
 from cos.services.governance import Authorization
@@ -456,6 +457,7 @@ def review_task(
     approve: bool,
     reviewer: str = "you",
     note: str | None = None,
+    settings: Settings | None = None,
 ) -> Task:
     task = session.get(Task, task_id)
     if task is None:
@@ -474,10 +476,24 @@ def review_task(
         raise OrchestrationError(f"task {task_id} is not awaiting review")
 
     target = TaskStatus.COMPLETED if approve else TaskStatus.RUNNING
-    _set_status(session, task, target, actor=reviewer, payload={"note": note or ""})
+    _set_status(
+        session,
+        task,
+        target,
+        actor=reviewer,
+        payload={"approved": approve, "feedback_present": bool(note)},
+    )
     if approve:
         task.completed_at = utcnow()
         task.validation = {**(task.validation or {}), "reviewed_by": reviewer}
+    evaluation = record_evaluation(
+        session,
+        task=task,
+        approve=approve,
+        reviewer=reviewer,
+        note=note,
+        settings=settings,
+    )
     emit(
         session,
         MessageType.REVIEW_RESULT.value,
@@ -486,7 +502,11 @@ def review_task(
         project_id=task.project_id,
         task_id=task.id,
         actor=reviewer,
-        payload={"approved": approve, "note": note or ""},
+        payload={
+            "approved": approve,
+            "feedback_present": bool(note),
+            "score": evaluation["score"],
+        },
     )
     session.flush()
     return task

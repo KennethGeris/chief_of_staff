@@ -13,7 +13,7 @@ Local-first orchestration platform for multiple projects, persistent PM agents, 
 ```powershell
 uv sync
 uv run cos init
-uv run pytest -q        # 73 tests
+uv run pytest -q        # 80 tests
 uv run cos ui           # local dashboard at http://127.0.0.1:8765/ui
 ```
 
@@ -47,5 +47,17 @@ uv run cos task schedule --project PROJECT-0002
 ```
 
 The model receives the existing task packet and scoped memory, then returns a validated `TASK_COMPLETED` JSON document. The app writes it to `state/results/<RUN>.json`, validates it, consumes the run budget, and moves the task to Review immediately. No Herdr pane, socket, or `cos monitor` step is needed. Approval rules and human review are unchanged. The model has no shell or file tools in this version, so it produces structured analysis/reports rather than editing repositories.
+
+## Self-check, evaluation, and learning
+
+The app now checks and improves its own operating loop without changing pilot repositories:
+
+```powershell
+uv run cos selfcheck          # 6 local integrity checks; writes state/evaluation/*.json
+uv run cos eval report        # project scores and recurring lessons
+uv run cos eval task TASK-0001 --json
+```
+
+Completing a review records a `TASK_EVALUATED` audit event, stores a numeric score in `task.validation`, and writes a sanitized project-scoped `eval-<TASK>` memory. Those memories are already included in future task packets, so the next assignment sees the lessons. Free-form reviewer notes are used only as a presence signal; note text is not persisted in memory or review events.
 
 Run from inside a Herdr pane only when you want live Herdr control. Projects added outside Herdr can be attached later with `uv run cos project attach PROJECT-0001` from a managed pane. The default `COS_RUNTIME=auto` preserves that behavior; unit tests use a fake runtime.

@@ -96,6 +96,29 @@ For a local Ollama server use `http://127.0.0.1:11434/v1` on the host, or `http:
 
 Model calls currently complete synchronously inside `schedule`, so keep `COS_AGENT_TIMEOUT_MS` realistic for the selected model.
 
+## Self-check, evaluation, and learning
+
+Run the local integrity check before/after changes. It verifies state directories, database access, the result schema, task transitions, runtime selection, and model configuration without network calls:
+
+```powershell
+uv run cos selfcheck
+uv run cos selfcheck --json
+```
+
+Reports are written to `state/evaluation/selfcheck-<UTC>.json` and the same check is available as `GET /selfcheck`.
+
+Every human review now produces an evaluation:
+
+```powershell
+uv run cos task review TASK-0003 --approve --reviewer you
+uv run cos eval task TASK-0003 --json
+uv run cos eval report --project PROJECT-0001
+```
+
+The score is derived from structured validation evidence: validation result, acceptance-criterion coverage, validation steps, remaining issues, warnings, and the approval decision. The app stores `TASK_EVALUATED`, writes `task.validation.evaluation`, and creates a project-scoped memory keyed `eval-<TASK>`. That memory is included in later task packets, so evaluation becomes bounded local learning. Reviewer note text is never written to memory or review events; only its presence affects the score.
+
+The dashboard also shows an **Evaluation** card with average score, recent outcomes, and recurring lessons. Its **Complete** action uses `/tasks/{id}/review`, so UI reviews feed the same loop as the CLI.
+
 ## Live Herdr setup
 
 Run these commands **from inside a Herdr pane**; the adapter refuses control commands unless `HERDR_ENV=1` and `HERDR_PANE_ID` are set:
@@ -187,16 +210,17 @@ uv run cos ui --host 127.0.0.1 --port 8765
 Open `http://127.0.0.1:8765/ui`. The console is project-first: the left sidebar lists registered projects with open-task counts, and the main panel changes with the selection.
 
 - **Overview** — short orchestration guide, project cards, global task board, approval queue, specialists, runs, events and budgets. Add a project here with `+ Add project`.
-- **Project view** (`/ui?project=PROJECT-0001`) — project details, scoped task board and specialists, plus an `Orchestrate` bar with: new task, schedule ready, memory note and approval request. The PM cycle is intentionally hidden from the screen. Each approval has an inline Grant/Reject control; each task has at most one contextual action (`Prepare`, `Start`, `Review`, `Complete`, or `Retry`).
+- **Project view** (`/ui?project=PROJECT-0001`) — project details, scoped task board and specialists, plus an `Orchestrate` bar with: new task, schedule ready, memory note and approval request. The PM cycle is intentionally hidden from the screen. Each approval has an inline Grant/Reject control; each task has at most one contextual action (`Prepare`, `Start`, `Review`, `Complete`, or `Retry`). The Evaluation card summarizes learned review outcomes.
 
 The page auto-refreshes every 30 seconds unless a form field is focused. Action results are stored briefly in `sessionStorage` and shown after the refresh, so an empty schedule or a successful assignment is always visible. All actions call the same JSON endpoints documented in `docs/02-protocol-and-api.md`; no separate dashboard backend is involved. With `COS_RUNTIME=model`, **Schedule ready** runs the configured model and puts the task straight into Review. With the default `auto` runtime it remains a deterministic dry run unless initiated from a Herdr pane.
 
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 73 passed, 1 deprecation warning
+uv run pytest -q                       # 80 passed, 1 deprecation warning
 uv run cos --help
-uv run cos task create --help
+uv run cos selfcheck                   # 6/6 local checks
+uv run cos eval report
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration
 ```
 
