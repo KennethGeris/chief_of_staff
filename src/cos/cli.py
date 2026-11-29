@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -21,6 +22,15 @@ from cos.runtime.base import RuntimePort
 from cos.runtime.factory import get_runtime
 from cos.runtime.fake import FakeRuntime
 from cos.runtime.herdr import HerdrAdapter, HerdrContextError, HerdrError
+from cos.runtime.providers import (
+    FREE_OPENCODE_MODELS,
+    PROFILES,
+    ProviderError,
+    ProviderTransport,
+    ensure_opencode_config,
+    get_profile,
+    list_opencode_models,
+)
 from cos.runtime.socket_client import HerdrSocketClient
 from cos.services.agent_resume import resume_task, tool_state_for_task
 from cos.services.budgets import attach_budget_to_project, ensure_budget
@@ -69,6 +79,7 @@ budget_app = typer.Typer(no_args_is_help=True, help="Execution budget commands")
 pm_app = typer.Typer(no_args_is_help=True, help="Project manager commands")
 event_app = typer.Typer(no_args_is_help=True, help="Audit event commands")
 eval_app = typer.Typer(no_args_is_help=True, help="Evaluation and learning commands")
+provider_app = typer.Typer(no_args_is_help=True, help="Model provider commands")
 
 app.add_typer(task_app, name="task")
 app.add_typer(project_app, name="project")
@@ -80,6 +91,7 @@ app.add_typer(budget_app, name="budget")
 app.add_typer(pm_app, name="pm")
 app.add_typer(event_app, name="event")
 app.add_typer(eval_app, name="eval")
+app.add_typer(provider_app, name="provider")
 
 
 @contextmanager
@@ -107,6 +119,26 @@ def _close_runtime(runtime: RuntimePort | None) -> None:
     close = getattr(runtime, "close", None)
     if callable(close):
         close()
+
+
+def _upsert_env_file(path: Path, values: dict[str, str], remove: tuple[str, ...] = ()) -> None:
+    """Update non-secret launcher settings without rewriting comments."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    updated: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        key = line.split("=", 1)[0].strip() if "=" in line else ""
+        if key in values:
+            updated.append(f"{key}={values[key]}")
+            seen.add(key)
+        elif key in remove:
+            continue
+        else:
+            updated.append(line)
+    for key, value in values.items():
+        if key not in seen:
+            updated.append(f"{key}={value}")
+    path.write_text("\n".join(updated).rstrip() + "\n", encoding="utf-8")
 
 
 def _find_agent(session: Session, name_or_id: str) -> Agent:
@@ -655,6 +687,154 @@ def eval_task(
     typer.echo(
         f"{task_id}: {evaluation['score']}/100 ({evaluation['grade']}), "
         f"{'accepted' if evaluation['approved'] else 'rejected'}"
+    )
+
+
+@provider_app.command("list")
+def provider_list() -> None:
+    """Show built-in model provider profiles."""
+    for profile in PROFILES:
+        available = ""
+        if profile.transport == ProviderTransport.OPENCODE_CLI:
+            available = (
+                " (available)" if shutil.which("opencode") else " (opencode CLI missing)"
+            )
+        model = profile.default_model or "uses COS_MODEL_NAME"
+        typer.echo(
+            f"{profile.id}\t{profile.transport.value}\t{model}\t"
+            f"{profile.key_env or '-'}\t{profile.label}{available}"
+        )
+        if profile.note:
+            typer.echo(f"  {profile.note}")
+
+
+@provider_app.command("models")
+def provider_models(
+    profile_id: str = typer.Argument("opencode"),
+    as_json: bool = typer.Option(False, "--json", help="Print a JSON array"),
+) -> None:
+    """List models for an OpenCode-backed provider profile."""
+    settings = Settings()
+    try:
+        profile = get_profile(profile_id)
+        models = list_opencode_models(
+            profile=profile,
+            opencode_bin=settings.opencode_bin,
+            timeout_ms=settings.agent_timeout_ms,
+        )
+    except ProviderError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if as_json:
+        typer.echo(json.dumps(models, indent=2, ensure_ascii=False))
+        return
+    if not models:
+        typer.echo(
+            "This profile uses direct chat completions; set COS_MODEL_NAME explicitly."
+        )
+        return
+    has_free = False
+    for model in models:
+        is_free = (
+            model.startswith("opencode/")
+            and model.split("/", 1)[1] in FREE_OPENCODE_MODELS
+        )
+        has_free = has_free or is_free
+        typer.echo(f"{'*' if is_free else ' '} {model}")
+    if has_free:
+        typer.echo("* free OpenCode model")
+
+
+@provider_app.command("use")
+def provider_use(
+    profile_id: str,
+    model: str | None = typer.Option(None, "--model", help="Provider/model selector"),
+    base_url: str | None = typer.Option(None, "--base-url", help="Override chat base URL"),
+) -> None:
+    """Select a provider and write non-secret settings to .env.local."""
+    settings = Settings()
+    try:
+        profile = get_profile(profile_id)
+    except ProviderError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    selected_model = model or profile.default_model
+    if not selected_model:
+        raise typer.BadParameter(
+            f"profile {profile.id} requires --model; run `cos provider models {profile.id}`"
+        )
+    values = {
+        "COS_RUNTIME": "model",
+        "COS_MODEL_PROFILE": profile.id,
+        "COS_MODEL_NAME": selected_model,
+    }
+    remove: tuple[str, ...] = ()
+    if profile.transport == ProviderTransport.CHAT:
+        values["COS_MODEL_BASE_URL"] = (
+            base_url or profile.default_base_url or settings.model_base_url
+        )
+    else:
+        remove = ("COS_MODEL_BASE_URL",)
+        try:
+            ensure_opencode_config(settings)
+        except OSError as exc:
+            raise typer.BadParameter(f"could not write OpenCode config: {exc}") from exc
+        if shutil.which(settings.opencode_bin) is None:
+            typer.echo(
+                "Warning: OpenCode CLI not found on PATH. Install it with "
+                "`npm install -g @opencode/cli` or use a chat profile."
+            )
+    env_path = settings.root / ".env.local"
+    _upsert_env_file(env_path, values, remove)
+    typer.echo(f"Configured {profile.id} with {selected_model} in {env_path}")
+    if profile.key_env:
+        typer.echo(
+            f"Set {profile.key_env} in your shell or .env if it is not already configured."
+        )
+    if profile.transport == ProviderTransport.OPENCODE_CLI:
+        typer.echo(
+            "OpenCode tools are denied; this app keeps approval authority. "
+            "Use `./app local` for provider-backed runs (the container has no OpenCode CLI)."
+        )
+
+
+@provider_app.command("check")
+def provider_check(profile_id: str | None = typer.Argument(None)) -> None:
+    """Check local configuration for a provider profile."""
+    settings = Settings()
+    try:
+        profile = get_profile(profile_id or settings.model_profile)
+    except ProviderError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if profile.transport == ProviderTransport.OPENCODE_CLI:
+        path = ensure_opencode_config(settings)
+        if shutil.which(settings.opencode_bin) is None:
+            typer.echo("FAIL: OpenCode CLI is not installed or not on PATH")
+            raise typer.Exit(code=1)
+        try:
+            models = list_opencode_models(
+                profile=profile,
+                opencode_bin=settings.opencode_bin,
+                timeout_ms=settings.agent_timeout_ms,
+            )
+        except ProviderError as exc:
+            typer.echo(f"FAIL: {exc}")
+            raise typer.Exit(code=1)
+        typer.echo(
+            f"PASS: {profile.id} via {settings.opencode_bin}, {len(models)} model(s), "
+            f"config {path}"
+        )
+        return
+    missing = []
+    if profile.key_env and not (
+        settings.model_api_key or os.environ.get(profile.key_env)
+    ):
+        missing.append(profile.key_env)
+    if not settings.model_base_url.strip():
+        missing.append("COS_MODEL_BASE_URL")
+    if missing:
+        typer.echo(f"FAIL: missing {' and '.join(missing)}")
+        raise typer.Exit(code=1)
+    typer.echo(
+        f"PASS: {profile.id} via {settings.model_base_url} with {settings.model_name}"
     )
 
 

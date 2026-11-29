@@ -18,21 +18,58 @@ Agent names follow `[a-z][a-z0-9_-]{0,31}`. Herdr states are `idle`, `working`, 
 
 ## In-app model protocol
 
-`COS_RUNTIME=model` selects `ModelRuntime`, an OpenAI-compatible chat-completions transport that needs no Herdr pane or socket.
+`COS_RUNTIME=model` selects `ModelRuntime`. It needs no Herdr pane or socket and obtains assistant messages through a `CompletionClient`; `COS_MODEL_PROFILE` chooses the transport.
+
+### Provider commands
+
+| Command | Purpose |
+| --- | --- |
+| `cos provider list` | Show built-in profiles, transport, default model, and key requirement |
+| `cos provider models opencode` | List models available through an OpenCode-backed profile |
+| `cos provider use opencode --model opencode/big-pickle` | Write non-secret provider settings to `.env.local` |
+| `cos provider check opencode` | Verify CLI availability, config, and model discovery |
+
+`provider use` never writes API keys. Direct chat profiles use `COS_MODEL_API_KEY`; CLI-backed profiles use credentials already connected to OpenCode (`opencode auth login`).
+
+| Profile | Transport | Default model | Notes |
+| --- | --- | --- | --- |
+| `custom` | chat | set `COS_MODEL_NAME` | Base URL supplied by `COS_MODEL_BASE_URL` |
+| `openai` | chat | `gpt-4o-mini` | Requires `COS_MODEL_API_KEY` |
+| `ollama` | chat | `qwen2.5-coder` | Local HTTP endpoint, no key required |
+| `opencode-console` | chat | `glm-5.3-flash` | Paid inference; free-tier models are rejected |
+| `opencode` | OpenCode CLI | `opencode/big-pickle` | Free `opencode/*` models, no Console key |
+| `claude` | OpenCode CLI | `anthropic/claude-sonnet-4-5` | Connected through OpenCode auth |
+| `copilot` | OpenCode CLI | `github-copilot/gpt-5.2` | Connected through OpenCode auth; confirm exact ID with `provider models` |
 
 | Setting | Purpose |
 | --- | --- |
 | `COS_RUNTIME` | `auto` (default), `herdr`, `model`, or `fake` |
-| `COS_MODEL_BASE_URL` | Base URL, e.g. `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1` |
-| `COS_MODEL_NAME` | Model identifier passed as `model` |
-| `COS_MODEL_API_KEY` | Optional bearer token; never persisted or logged |
+| `COS_MODEL_PROFILE` | Provider profile from the table above, default `custom` |
+| `COS_OPENCODE_BIN` | OpenCode CLI binary, default `opencode` |
+| `COS_MODEL_BASE_URL` | Base URL for chat profiles, e.g. `https://api.openai.com/v1` |
+| `COS_MODEL_NAME` | Full provider/model selector, e.g. `opencode/big-pickle` |
+| `COS_MODEL_API_KEY` | Optional bearer token for chat profiles; never persisted or logged |
 | `COS_MODEL_TEMPERATURE` | Sampling temperature, default `0` |
-| `COS_MODEL_MAX_TOKENS` | Optional `max_tokens` override |
+| `COS_MODEL_MAX_TOKENS` | Optional `max_tokens` override for chat profiles |
 | `COS_MODEL_TOOLS_ENABLED` | Enable scoped project tools for task assignments, default `true` |
 | `COS_MODEL_TOOL_ROUNDS` | Maximum tool/model rounds before failing, default `6` |
 | `COS_MODEL_COMMAND_ALLOWLIST` | Comma-separated exact commands, default `pytest -q,python -m pytest -q,uv run pytest -q` |
 | `COS_MODEL_COMMAND_TIMEOUT_MS` | Command timeout, default `120000` |
 | `COS_MODEL_MAX_FILE_CHARS` | Read/proposal character cap, default `12000` |
+
+### OpenCode CLI transport
+
+For CLI-backed profiles, `OpenCodeCliClient` runs:
+
+```text
+opencode run --model <full-selector> --format json --title cos-protocol --archived
+```
+
+It runs from `state/opencode/`, where the app writes an `opencode.json` that denies every OpenCode permission and overrides the `build` agent with `steps: 1`. OpenCode is therefore only a model transport; the app remains the only tool executor and approval authority. Streamed JSON `text` parts are concatenated. An optional `{"tool_calls":[...]}` (or single `{"name":...,"arguments":{...}}`) envelope is converted to OpenAI-style tool calls; otherwise the JSON object is treated as the final response. Token usage is summed from `step_finish` events.
+
+Free-tier Console chat models are only available from inside OpenCode; direct Console inference returns HTTP `403` for them even with a key. The Docker image has no OpenCode CLI, and Compose pins `COS_RUNTIME=auto`; use `./app local` for provider-backed runs.
+
+### Tool loop
 
 For PM plan requests, the prompt includes the PM packet and `PMPlan` schema; the model must return one JSON object. For task assignments with tools enabled, the model receives OpenAI-style function schemas for:
 
@@ -46,7 +83,7 @@ For PM plan requests, the prompt includes the PM packet and `PMPlan` schema; the
 
 Every tool call emits `TOOL_EXECUTED`, `TOOL_DENIED`, or `TOOL_APPROVAL_REQUIRED` in the event log. A pending tool call writes `state/tool_runs/<RUN_ID>.json` and returns `PromptResult(pending=True)`. The orchestrator moves the task from `Running` to `Approval Required`. Manual resume is rejected while that decision is still pending; only a human Grant/Reject decision may unblock it. After the decision, `resume_task` re-dispatches the pending call: granted approvals are reused for that exact task/rationale, rejected approvals return a denial to the model, and the paused messages continue. Write and patch rationales include a content hash so an approval cannot be silently reused for different content. The final response must be a validated `task_result.v1` object and is written to the packet's result path. `files_changed` is overwritten with actual tool-written artifact paths whenever tools made changes.
 
-If an endpoint rejects function schemas, `ModelRuntime` retries once without tools and falls back to structured JSON. `RuntimePort.auto_collect` still collects the result immediately, so a completed tool loop reaches Review without Herdr events.
+If a chat endpoint rejects function schemas, `ChatCompletionClient` retries once without tools and falls back to structured JSON. `RuntimePort.auto_collect` still collects the result immediately, so a completed tool loop reaches Review without Herdr events.
 
 ## Evaluation and learning protocol
 

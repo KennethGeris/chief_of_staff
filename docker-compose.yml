@@ -12,6 +12,9 @@ services:
       COS_ROOT: /app
       COS_STATE_DIR: /app/state
       COS_DB_PATH: /app/state/db/cos.db
+      # Host .env.local may select an OpenCode-backed provider. The container
+      # has no OpenCode CLI, so keep its dashboard deterministic and CLI-free.
+      COS_RUNTIME: auto
       COS_HERDR_BIN: herdr
       COS_DEFAULT_AGENT_KIND: opencode
       COS_AGENT_TIMEOUT_MS: ${COS_AGENT_TIMEOUT_MS:-120000}

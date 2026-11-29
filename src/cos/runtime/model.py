@@ -17,6 +17,13 @@ from cos.runtime.base import (
     RuntimePort,
     WorkspaceInfo,
 )
+from cos.runtime.providers import (
+    ChatCompletionClient,
+    CompletionClient,
+    ProviderError,
+    build_completion_client,
+    get_profile,
+)
 from cos.runtime.tools import TOOL_SCHEMAS, WorkspaceTools
 from cos.schemas.pm import PMPlan
 from cos.schemas.task import TaskResult
@@ -42,26 +49,30 @@ class ModelRuntime(RuntimePort):
         self,
         settings: Settings,
         *,
-        client: httpx.Client | None = None,
+        client: httpx.Client | CompletionClient | None = None,
     ) -> None:
         self.settings = settings
+        self.profile = get_profile(settings.model_profile)
         self.model = settings.model_name
         self.api_key = settings.model_api_key
         self.temperature = settings.model_temperature
         self.max_tokens = settings.model_max_tokens
-        self.client = client or httpx.Client()
-        self._owns_client = client is None
+        # Tests inject either an httpx.MockTransport client or a CompletionClient.
+        if isinstance(client, CompletionClient):
+            self.client = client
+            self._owns_client = False
+        elif client is not None:
+            self.client = ChatCompletionClient(settings, client=client)
+            self._owns_client = False
+        else:
+            self.client = build_completion_client(settings)
+            self._owns_client = True
         self.agents: dict[str, AgentInfo] = {}
         self._context: dict[str, Any] = {}
 
     @staticmethod
     def _endpoint(base_url: str) -> str:
-        base = base_url.rstrip("/")
-        if base.endswith("/chat/completions"):
-            return base
-        if base.endswith("/v1"):
-            return f"{base}/chat/completions"
-        return f"{base}/v1/chat/completions"
+        return ChatCompletionClient.endpoint(base_url)
 
     @staticmethod
     def _prompt_paths(text: str) -> tuple[Path, Path]:
@@ -105,7 +116,7 @@ class ModelRuntime(RuntimePort):
         self._context = dict(context)
 
     # ------------------------------------------------------------------
-    # HTTP transport
+    # Model transport
     # ------------------------------------------------------------------
 
     def _complete(
@@ -115,51 +126,13 @@ class ModelRuntime(RuntimePort):
         timeout_ms: int,
         tools: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], int]:
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": self.temperature,
-            "stream": False,
-        }
-        if tools:
-            payload["tools"] = tools
-        if self.max_tokens is not None:
-            payload["max_tokens"] = self.max_tokens
-
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        endpoint = self._endpoint(self.settings.model_base_url)
-
         try:
-            response = self.client.post(
-                endpoint, headers=headers, json=payload, timeout=max(1, timeout_ms) / 1000
+            completion = self.client.complete(
+                messages, tools=tools, timeout_ms=timeout_ms
             )
-            if response.status_code >= 400 and tools:
-                # Some OpenAI-compatible servers reject function schemas. Fall
-                # back to structured JSON so the app still makes progress.
-                payload.pop("tools", None)
-                response = self.client.post(
-                    endpoint,
-                    headers=headers,
-                    json=payload,
-                    timeout=max(1, timeout_ms) / 1000,
-                )
-        except httpx.HTTPError as exc:
-            raise ModelRuntimeError(f"model API request failed: {exc}") from exc
-        if response.status_code >= 400:
-            detail = response.text[:400]
-            raise ModelRuntimeError(f"model API returned {response.status_code}: {detail}")
-
-        try:
-            body = response.json()
-            message = body["choices"][0]["message"]
-            usage = int(body.get("usage", {}).get("total_tokens") or 0)
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
-            raise ModelRuntimeError(f"unexpected model API response: {exc}") from exc
-        if not isinstance(message, dict):
-            raise ModelRuntimeError("model API message must be an object")
-        return message, usage
+        except ProviderError as exc:
+            raise ModelRuntimeError(str(exc)) from exc
+        return completion.message, completion.usage
 
     # ------------------------------------------------------------------
     # Tool run state
@@ -331,13 +304,18 @@ class ModelRuntime(RuntimePort):
 
     def _system_prompt(self, name: str, *, tools: bool) -> str:
         if tools:
+            protocol = (
+                " Follow the tool protocol in the user message exactly."
+                if getattr(self.client, "uses_text_tools", False)
+                else ""
+            )
             return (
                 f"You are the Chief of Staff agent '{name}'. You run in-process against "
                 "one registered project. Use the supplied tools to inspect the project "
                 "before making claims. Read-only tools are allowed. Writes and commands "
                 "require human approval; if a tool says approval_required, stop and let "
                 "the orchestrator pause the run. Never touch .git, secrets, or files "
-                "outside the project. When finished, reply ONLY with a JSON object "
+                "outside the project." + protocol + " When finished, reply ONLY with a JSON object "
                 "matching the supplied task_result.v1 schema. Base what_was_completed, "
                 "files_changed, and validation_performed on actual tool results. "
                 "validation_performed must be a non-empty list of strings."
@@ -359,8 +337,12 @@ class ModelRuntime(RuntimePort):
         *,
         tools: bool,
     ) -> list[dict[str, Any]]:
+        protocol = ""
+        if tools and getattr(self.client, "uses_text_tools", False):
+            protocol = f"{getattr(self.client, 'tool_instructions', '')}\n\n"
         user = (
             f"OUTPUT SCHEMA:\n{self._schema_for(kind)}\n\n"
+            f"{protocol}"
             f"PACKET:\n{json.dumps(packet, indent=2, ensure_ascii=False)}"
         )
         return [

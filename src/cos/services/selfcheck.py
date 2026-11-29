@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from cos.db.models import Event, MemoryEntry, PermissionRule, Project, Task
 from cos.services.governance import seed_rules
 from cos.domain.task_machine import ALLOWED_TRANSITIONS, TaskStatus
 from cos.runtime.factory import get_runtime
+from cos.runtime.providers import ProviderTransport, get_profile
 from cos.schemas.task import TaskResult
 
 
@@ -117,10 +119,15 @@ def _tool_policy(session: Session | None) -> str:
 def _model_config(settings: Settings) -> str:
     if settings.runtime.strip().lower() != "model":
         return "not selected"
-    if not settings.model_base_url.strip():
-        raise AssertionError("COS_MODEL_BASE_URL is empty")
+    profile = get_profile(settings.model_profile)
     if not settings.model_name.strip():
         raise AssertionError("COS_MODEL_NAME is empty")
+    if profile.transport == ProviderTransport.OPENCODE_CLI:
+        if shutil.which(settings.opencode_bin) is None:
+            raise AssertionError(f"{settings.opencode_bin} not found on PATH")
+        return f"{profile.id} CLI with {settings.model_name}"
+    if not settings.model_base_url.strip():
+        raise AssertionError("COS_MODEL_BASE_URL is empty")
     if not settings.model_api_key:
         return "configured without a bearer key (valid for local endpoints)"
     return "configured"

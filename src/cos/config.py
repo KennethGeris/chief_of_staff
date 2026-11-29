@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     """Local runtime configuration. Override with COS_* environment variables."""
 
     model_config = SettingsConfigDict(
-        env_prefix="COS_", env_file=".env", extra="ignore"
+        env_prefix="COS_", env_file=(".env", ".env.local"), extra="ignore"
     )
 
     root: Path = Field(default_factory=lambda: _REPO_ROOT)
@@ -28,13 +28,15 @@ class Settings(BaseSettings):
     default_agent_kind: str = "opencode"
     agent_timeout_ms: int = 120_000
 
-    # OpenAI-compatible model settings. COS_MODEL_API_KEY is never written to
-    # the database, events, or logs.
+    # Model provider settings. Profiles select the transport; COS_MODEL_API_KEY
+    # is never written to the database, events, or logs.
+    model_profile: str = "custom"
     model_base_url: str = "http://127.0.0.1:11434/v1"
     model_name: str = "qwen2.5-coder"
     model_api_key: str | None = None
     model_temperature: float = 0.0
     model_max_tokens: int | None = None
+    opencode_bin: str = "opencode"
 
     # Tool-using in-app runtime. Read-only tools are always available; writes
     # and commands require human approval through the normal governance rules.
@@ -54,6 +56,7 @@ class Settings(BaseSettings):
         (self.state_dir / "evaluation").mkdir(parents=True, exist_ok=True)
         (self.state_dir / "proposals").mkdir(parents=True, exist_ok=True)
         (self.state_dir / "tool_runs").mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "opencode").mkdir(parents=True, exist_ok=True)
 
     @property
     def messages_dir(self) -> Path:
@@ -82,6 +85,10 @@ class Settings(BaseSettings):
     @property
     def tool_runs_dir(self) -> Path:
         return self.state_dir / "tool_runs"
+
+    @property
+    def opencode_config_dir(self) -> Path:
+        return self.state_dir / "opencode"
 
     @property
     def command_allowlist(self) -> list[str]:

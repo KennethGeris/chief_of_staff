@@ -10,16 +10,18 @@ uv run pytest -q
 
 `cos init` creates `state/db/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, `memory`, `evaluation`, `proposals`, and `tool_runs` directories. All state is local to `state/` under the app root. There is no remote or CI configured in this app.
 
-Configuration is read from `COS_*` environment variables (or a local `.env`):
+Configuration is read from `COS_*` environment variables or local files (`.env` then `.env.local`):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `COS_ROOT` | app root | Project root |
 | `COS_STATE_DIR` | `<root>/state` | Messages, results, memory, briefings |
-| `COS_DB_PATH` | `<state>/cos.db` | SQLite source of truth |
+| `COS_DB_PATH` | `<state>/db/cos.db` | SQLite source of truth |
 | `COS_HERDR_BIN` | `herdr` | Herdr CLI binary |
 | `COS_DEFAULT_AGENT_KIND` | `opencode` | Runtime kind for seeded agents |
 | `COS_AGENT_TIMEOUT_MS` | `120000` | Agent prompt/wait timeout |
+| `COS_MODEL_PROFILE` | `custom` | Provider profile/transport |
+| `COS_OPENCODE_BIN` | `opencode` | OpenCode CLI binary for CLI-backed profiles |
 | `COS_MODEL_TOOLS_ENABLED` | `true` | Enable scoped project tools in the model runtime |
 | `COS_MODEL_TOOL_ROUNDS` | `6` | Maximum tool/model rounds per task |
 | `COS_MODEL_COMMAND_ALLOWLIST` | `pytest -q,python -m pytest -q,uv run pytest -q` | Exact commands the agent may request |
@@ -85,19 +87,40 @@ uv run cos project attach PROJECT-0001
 
 This creates the Herdr workspace, stores its ID and root pane on the existing project, and emits `PROJECT_WORKSPACE_ATTACHED`. The project, slug, agents and budgets are unchanged.
 
-## Model runtime (no Herdr)
+## Connect model providers
 
-Set `COS_RUNTIME=model` to run agents inside the app through an OpenAI-compatible chat completions API:
+`cos provider` selects the model transport used by `COS_RUNTIME=model`:
+
+| Profile | Transport | Use for |
+| --- | --- | --- |
+| `opencode` | OpenCode CLI | Free `opencode/*` chat models, no Console key needed |
+| `claude` | OpenCode CLI | Claude models after `opencode auth login anthropic` |
+| `copilot` | OpenCode CLI | GitHub Copilot models after `opencode auth login` |
+| `openai` / `custom` | Chat completions | Direct OpenAI-compatible endpoints |
+| `ollama` | Chat completions | Local Ollama server |
+| `opencode-console` | Chat completions | Paid OpenCode Console inference |
 
 ```powershell
-$env:COS_RUNTIME = "model"
-$env:COS_MODEL_BASE_URL = "https://api.openai.com/v1"
-$env:COS_MODEL_NAME = "gpt-4o-mini"
-$env:COS_MODEL_API_KEY = "your-key"
+uv run cos provider list
+uv run cos provider models opencode
+uv run cos provider use opencode --model opencode/big-pickle
+uv run cos provider check opencode
+```
+
+`provider use` sets `COS_RUNTIME`, `COS_MODEL_PROFILE`, and `COS_MODEL_NAME` in `.env.local`; chat profiles also set `COS_MODEL_BASE_URL`. It never writes API keys. Set `COS_MODEL_API_KEY` yourself for direct chat profiles, and use `opencode auth login` for CLI-backed providers. Free-tier chat models are only available from inside OpenCode; direct Console inference returns HTTP `403` for them. OpenCode runs from `state/opencode/` with every OpenCode permission denied, so the app remains the only tool executor and approval authority.
+
+Docker Compose pins `COS_RUNTIME=auto` because the container has no OpenCode CLI. Use `./app local` for host-side provider-backed runs.
+
+## Model runtime (no Herdr)
+
+Set `COS_RUNTIME=model` (or use `cos provider use`) to run agents inside the app through the configured provider:
+
+```powershell
+uv run cos provider use opencode --model opencode/big-pickle
 uv run cos task schedule --project PROJECT-0002
 ```
 
-For a local Ollama server use `http://127.0.0.1:11434/v1` on the host, or `http://host.docker.internal:11434/v1` from the container. `cos monitor` is not needed in this mode; approval rules and human review are unchanged.
+For a direct chat endpoint, set `COS_RUNTIME=model`, `COS_MODEL_PROFILE=openai` (or `custom`), `COS_MODEL_BASE_URL`, `COS_MODEL_NAME`, and `COS_MODEL_API_KEY` instead. For local Ollama use `http://127.0.0.1:11434/v1` on the host, or `http://host.docker.internal:11434/v1` from the container. `cos monitor` is not needed in this mode; approval rules and human review are unchanged.
 
 The model runtime is now tool-using. For a task assignment it receives the validated packet plus scoped memory and can call:
 
@@ -237,13 +260,14 @@ Open `http://127.0.0.1:8765/ui`. The console is project-first: the left sidebar 
 
 The page auto-refreshes every 30 seconds unless a form field is focused. Action results are stored briefly in `sessionStorage` and shown after the refresh, so an empty schedule or a successful assignment is always visible. All actions call the same JSON endpoints documented in `docs/02-protocol-and-api.md`; no separate dashboard backend is involved.
 
-With `COS_RUNTIME=model`, **Schedule ready** submits a background job and the console polls `/jobs/{id}` until the tool loop finishes. Tool activity is visible in its own card, and any pending write/command approval appears with its evidence file in the approvals table. Grant or Reject resumes the paused task automatically. With the default `auto` runtime it remains a deterministic dry run unless initiated from a Herdr pane; Herdr stays an optional live-pane transport.
+With a host provider selected (`COS_RUNTIME=model`, for example the free `opencode` profile), **Schedule ready** submits a background job and the console polls `/jobs/{id}` until the tool loop finishes. Tool activity is visible in its own card, and any pending write/command approval appears with its evidence file in the approvals table. Grant or Reject resumes the paused task automatically. The Dockerized dashboard pins `auto`, so it remains a deterministic dry run unless initiated from a Herdr pane; Herdr stays an optional live-pane transport. Run `./app local` to use the configured model provider in the UI.
 
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 88 passed, 1 deprecation warning
+uv run pytest -q                       # 95 passed, 1 deprecation warning
 uv run cos --help
+uv run cos provider check opencode     # free models via local OpenCode CLI
 uv run cos selfcheck                   # 7/7 local checks
 uv run cos eval report
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration
