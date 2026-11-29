@@ -6,7 +6,7 @@ Status: implemented (all phases). Source of truth for behavior is the code and t
 
 Chief of Staff (CoS) is a local-first orchestration platform that manages multiple projects at once. A single Global CoS agent is the conversational front end, each project has a persistent PM agent, and specialist agents are shared by role but instantiated per project to prevent context bleed.
 
-The deterministic Python core owns all state, transitions, policy, budgets, and audit. Herdr is a runtime transport, not an authority or a security boundary.
+The deterministic Python core owns all state, transitions, policy, budgets, and audit. In-app execution is the primary path; Herdr is an optional runtime transport, not an authority or a security boundary.
 
 ### Goals
 
@@ -33,7 +33,8 @@ flowchart LR
     CORE --> RT[RuntimePort]
     RT --> HD[Herdr 0.9.5 CLI]
     HD --> PANE[OpenCode agent panes]
-    RT --> MR[ModelRuntime - OpenAI-compatible API]
+    RT --> MR[ModelRuntime - in-app tool loop]
+    MR --> TOOLS[WorkspaceTools - scoped files and commands]
     CORE --> PM[Persistent PM agents]
     PM --> PANE
     PM --> MR
@@ -46,9 +47,11 @@ flowchart LR
     HD -. NDJSON socket events .-> MON[Event monitor]
     MON --> CORE
     PANE --> REPO[(Pilot repos - git read-only)]
+    TOOLS --> REPO
+    TOOLS --> GOV
 ```
 
-Trust boundaries are marked by: (1) the operator/API edge, where humans authorize high-risk work; (2) the runtime port, where all agent control is gated; (3) the result boundary, where agent output is validated before it can alter task state.
+Trust boundaries are marked by: (1) the operator/API edge, where humans authorize high-risk work; (2) the runtime port, where all agent control is gated; (3) the workspace tool boundary, where paths are contained and writes/commands require approval; (4) the result boundary, where agent output is validated before it can alter task state.
 
 ## 3. Component architecture
 
@@ -61,6 +64,8 @@ flowchart TB
     end
     subgraph S[Services]
         ORCH[orchestrator - lifecycle and packets]
+        RESUME[agent_resume - approval continuation]
+        JOBS[jobs - local background actions]
         PM[pm - triage and decomposition]
         SCH[scheduler - dependencies and capacity]
         GOV[governance - rules and approvals]
@@ -81,7 +86,8 @@ flowchart TB
     subgraph R[Runtime adapters]
         PORT[RuntimePort ABC]
         HERDR[HerdrAdapter - JSON CLI]
-        MODEL[ModelRuntime - chat completions]
+        MODEL[ModelRuntime - chat completions + tools]
+        TOOL[tools - scoped workspace tool schemas]
         FAKE[FakeRuntime - tests]
         SOCK[HerdrSocketClient - NDJSON]
         EVT[EventSourcePort - live and fake]
@@ -89,7 +95,7 @@ flowchart TB
     subgraph P[Persistence and files]
         MODELS[SQLAlchemy models - 19 tables]
         MIG[Alembic migrations]
-        FILES[(state: messages, results, memory, briefings, evaluation)]
+        FILES[(state: messages, results, memory, briefings, evaluation, proposals, tool_runs)]
     end
 
     CLI --> ORCH
@@ -417,7 +423,7 @@ On Windows the socket path is a named pipe; on Unix a domain socket. Both are op
 
 ## 14. Testing strategy
 
-80 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, model runtime selection and inline collection, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, evaluation scoring, sanitized learning memory, self-check reporting, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
+88 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, model runtime selection and inline collection, scoped tool reads, approval-gated writes with diff evidence and resume, rejected-approval reuse, path containment, allowlisted command approvals, background job endpoints, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, evaluation scoring, sanitized learning memory, self-check reporting, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
 
 ## 15. Agent skills
 

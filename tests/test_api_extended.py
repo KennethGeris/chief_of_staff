@@ -9,6 +9,7 @@ from cos.db.models import Agent
 from cos.domain.enums import AgentRole, TaskStatus
 from cos.main import app, get_session
 from cos.runtime.fake import FakeRuntime
+from cos.services.governance import request_approval
 from cos.services.orchestrator import (
     assign_task,
     collect_result,
@@ -40,6 +41,31 @@ def test_dashboard_and_state(session, project):
         state = client.get("/state").json()
         assert [p["id"] for p in state["projects"]] == [project.id]
         assert any(agent["role"] == "pm" for agent in state["agents"])
+    finally:
+        _clear()
+
+
+def test_dashboard_hides_resume_while_approval_pending(session, project):
+    task = create_task(session, project_id=project.id, title="Needs a decision")
+    prepare_task(session, task.id)
+    transition_task(session, task.id, TaskStatus.ASSIGNED)
+    transition_task(session, task.id, TaskStatus.RUNNING)
+    transition_task(session, task.id, TaskStatus.APPROVAL_REQUIRED)
+    request_approval(
+        session,
+        action="tool.write_file",
+        rationale="write notes.txt",
+        actor="developer",
+        project_id=project.id,
+        subject_type="task",
+        subject_id=task.id,
+    )
+    client = _client(session)
+    try:
+        html = client.get("/ui", params={"project": project.id})
+        assert html.status_code == 200
+        assert "Decide approval below" in html.text
+        assert f'/tasks/{task.id}/resume' not in html.text
     finally:
         _clear()
 
@@ -227,6 +253,47 @@ def test_selfcheck_endpoint(session, settings, monkeypatch):
         assert response.json()["ok"] is True
     finally:
         _clear()
+
+
+def test_background_schedule_endpoint_returns_job(
+    session, settings, project, monkeypatch
+):
+    submitted: dict = {}
+
+    def fake_submit(kind, runner, **kwargs):
+        submitted.update(kind=kind, runner=runner, **kwargs)
+        return {"id": "JOB-TEST", "status": "queued", "kind": kind}
+
+    monkeypatch.setattr("cos.main.Settings", lambda: settings)
+    monkeypatch.setattr("cos.main.job_manager.submit", fake_submit)
+    client = _client(session)
+    try:
+        response = client.post(
+            "/schedule",
+            json={"project_id": project.id, "max_tasks": 2, "background": True},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == "JOB-TEST"
+        assert submitted["kind"] == "schedule"
+        assert submitted["project_id"] == project.id
+        jobs = client.get("/jobs").json()
+        assert isinstance(jobs, list)
+    finally:
+        _clear()
+
+
+def test_job_status_endpoint(monkeypatch):
+    monkeypatch.setattr(
+        "cos.main.job_manager.get",
+        lambda job_id: (
+            {"id": job_id, "status": "succeeded", "result": {}}
+            if job_id == "JOB-1"
+            else None
+        ),
+    )
+    client = TestClient(app)
+    assert client.get("/jobs/JOB-1").json()["status"] == "succeeded"
+    assert client.get("/jobs/missing").status_code == 404
 
 
 def test_review_endpoint_records_evaluation(session, settings, project, monkeypatch):

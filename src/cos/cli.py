@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from cos.agents.registry import seed_global_agent
 from cos.config import Settings
 from cos.db.base import utcnow
-from cos.db.models import Agent, Event, ExecutionBudget, Project
+from cos.db.models import Agent, Event, ExecutionBudget, Project, Task
 from cos.db.session import engine_for, init_db, make_session_factory
 from cos.domain.enums import RiskLevel
 from cos.runtime.base import RuntimePort
@@ -22,6 +22,7 @@ from cos.runtime.factory import get_runtime
 from cos.runtime.fake import FakeRuntime
 from cos.runtime.herdr import HerdrAdapter, HerdrContextError, HerdrError
 from cos.runtime.socket_client import HerdrSocketClient
+from cos.services.agent_resume import resume_task, tool_state_for_task
 from cos.services.budgets import attach_budget_to_project, ensure_budget
 from cos.services.evaluation import evaluation_for_task, project_learning_summary
 from cos.services.governance import (
@@ -100,6 +101,12 @@ def _runtime(settings: Settings) -> RuntimePort | None:
 
 def _runtime_or_fake(settings: Settings) -> RuntimePort:
     return get_runtime(settings, allow_fake=True) or FakeRuntime()
+
+
+def _close_runtime(runtime: RuntimePort | None) -> None:
+    close = getattr(runtime, "close", None)
+    if callable(close):
+        close()
 
 
 def _find_agent(session: Session, name_or_id: str) -> Agent:
@@ -321,6 +328,31 @@ def task_collect(
     typer.echo(f"Validated result for {result.task_id}; task is awaiting review")
 
 
+@task_app.command("resume")
+def task_resume(task_id: str) -> None:
+    """Resume an in-app tool run after its human approval decision."""
+    settings = Settings()
+    if tool_state_for_task(settings, task_id) is None:
+        raise typer.BadParameter(f"task {task_id} has no paused tool run")
+    runtime = _runtime(settings)
+    if runtime is None or not hasattr(runtime, "resume_agent"):
+        raise typer.BadParameter("task resume requires COS_RUNTIME=model")
+    try:
+        with _db(settings) as session:
+            task = session.get(Task, task_id)
+            if task is None:
+                raise typer.BadParameter(f"task not found: {task_id}")
+            run = resume_task(
+                session,
+                task_id=task_id,
+                runtime=runtime,
+                settings=settings,
+            )
+    finally:
+        _close_runtime(runtime)
+    typer.echo(f"Resumed {task_id}; {run.id} is {run.status}")
+
+
 @task_app.command("review")
 def task_review(
     task_id: str,
@@ -520,7 +552,29 @@ def approval_decide(
     settings = Settings()
     with _db(settings) as session:
         approval = decide_approval(session, approval_id, decision=decision, decided_by=by)
-    typer.echo(f"{approval.id} {approval.status}")
+        approval_task_id = approval.subject_id if approval.subject_type == "task" else None
+        approval_status = approval.status
+    typer.echo(f"{approval.id} {approval_status}")
+    if approval_task_id and tool_state_for_task(settings, approval_task_id):
+        runtime = _runtime(settings)
+        if runtime is not None and hasattr(runtime, "resume_agent"):
+            try:
+                with _db(settings) as session:
+                    try:
+                        run = resume_task(
+                            session,
+                            task_id=approval_task_id,
+                            approval_id=approval_id,
+                            runtime=runtime,
+                            settings=settings,
+                            actor=by,
+                        )
+                    except OrchestrationError as exc:
+                        typer.echo(f"Resume skipped: {exc}")
+                    else:
+                        typer.echo(f"Resumed {approval_task_id}; {run.id} is {run.status}")
+            finally:
+                _close_runtime(runtime)
 
 
 @event_app.command("list")

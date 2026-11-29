@@ -29,6 +29,10 @@ class AgentInfo:
 class PromptResult:
     accepted: bool = True
     status: str | None = None
+    # In-app tool runtimes can pause on a human approval before doing more work.
+    pending: bool = False
+    approval_id: str | None = None
+    tokens: int | None = None
 
 
 class RuntimePort(ABC):
@@ -38,6 +42,10 @@ class RuntimePort(ABC):
     # In-process model runtimes complete a result during agent_prompt, so the
     # orchestrator collects it immediately instead of waiting for Herdr events.
     auto_collect: bool = False
+
+    def bind_context(self, **context: object) -> None:
+        """Optional: give in-process runtimes the current DB/task/run context."""
+        return None
 
     @abstractmethod
     def workspace_create(self, cwd: Path, label: str) -> WorkspaceInfo:

@@ -345,8 +345,27 @@ def assign_task(
         f"Write a structured task_result.v1 JSON report to {result_path}. "
         "Reply only with the result file path when done."
     )
+
+    run.status = "running"
+    run.started_at = utcnow()
+    _set_status(session, task, TaskStatus.RUNNING, actor=actor)
+
+    # In-process runtimes need the current transaction and project boundary to
+    # expose scoped tools. Herdr ignores this optional context.
+    runtime.bind_context(
+        session=session,
+        settings=settings,
+        task=task,
+        run=run,
+        agent=agent,
+        agent_name=agent_name,
+        packet_path=str(packet_path),
+        result_path=str(result_path),
+        actor=actor,
+    )
+
     try:
-        runtime.agent_prompt(
+        response = runtime.agent_prompt(
             agent_name,
             prompt_text,
             wait=True,
@@ -360,9 +379,29 @@ def assign_task(
         _set_status(session, task, TaskStatus.FAILED, actor=actor, payload={"error": str(exc)})
         raise
 
-    run.status = "running"
-    run.started_at = utcnow()
-    _set_status(session, task, TaskStatus.RUNNING, actor=actor)
+    if response.pending:
+        run.status = "awaiting_approval"
+        run.error = None
+        session.flush()
+        _set_status(
+            session,
+            task,
+            TaskStatus.APPROVAL_REQUIRED,
+            actor=actor,
+            payload={"approval_id": response.approval_id},
+        )
+        emit(
+            session,
+            "TOOL_RUN_PAUSED",
+            aggregate_type="run",
+            aggregate_id=run.id,
+            project_id=task.project_id,
+            task_id=task.id,
+            actor=actor,
+            payload={"approval_id": response.approval_id},
+        )
+        return run
+
     if runtime.auto_collect:
         try:
             collect_result(
@@ -372,6 +411,7 @@ def assign_task(
                 result_path=result_path,
                 runtime=runtime,
                 actor=actor,
+                tokens=response.tokens,
             )
         except Exception as exc:
             run.status = "failed"

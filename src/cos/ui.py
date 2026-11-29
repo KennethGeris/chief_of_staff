@@ -167,6 +167,44 @@ document.querySelectorAll('form[data-url]').forEach((form) => {
       try { body = await response.json(); } catch (_) { body = { detail: await response.text() }; }
       if (!response.ok) throw new Error(body.detail || 'Request failed');
       let message = 'Done. Refreshing…';
+      const job = body.job || (body.job_id ? { id: body.job_id } : null);
+      if (job) {
+        message = `Started ${body.kind || 'job'} ${job.id}.`;
+        notify(message, true);
+        const poll = async () => {
+          try {
+            const response = await fetch('/jobs/' + encodeURIComponent(job.id));
+            if (!response.ok) throw new Error('Could not read job status');
+            const state = await response.json();
+            if (state.status === 'succeeded') {
+              const result = state.result || {};
+              let finalMessage = `${job.id} finished.`;
+              if (Array.isArray(result.scheduled)) {
+                finalMessage = result.scheduled.length
+                  ? `Scheduled ${result.scheduled.length} task(s): ${result.scheduled.join(', ')}`
+                  : 'No ready tasks to schedule.';
+              } else if (result.task_id) {
+                finalMessage = `${result.task_id} is ${result.run_status || 'updated'}.`;
+              }
+              notify(finalMessage, true);
+              try { sessionStorage.setItem('cosToast', JSON.stringify({ message: finalMessage, ok: true })); } catch (_) {}
+              setTimeout(() => location.reload(), 400);
+              return;
+            }
+            if (state.status === 'failed') {
+              notify(state.error || `${job.id} failed`, false);
+              if (button) button.disabled = false;
+              return;
+            }
+            setTimeout(poll, 1000);
+          } catch (error) {
+            notify(error.message || 'Job status failed', false);
+            if (button) button.disabled = false;
+          }
+        };
+        setTimeout(poll, 600);
+        return;
+      }
       if (Array.isArray(body.scheduled)) {
         message = body.scheduled.length
           ? `Scheduled ${body.scheduled.length} task(s): ${body.scheduled.join(', ')}`
@@ -269,7 +307,7 @@ _NEXT_ACTION: dict[str, tuple[str, str, str]] = {
     "review": ("/review", None, "Complete"),
     "blocked": ("/transition", "ready", "Retry"),
     "failed": ("/transition", "ready", "Retry"),
-    "approval_required": ("/transition", "running", "Resume"),
+    "approval_required": ("/resume", None, "Resume"),
 }
 
 
@@ -313,6 +351,11 @@ def render_dashboard(session: Session, project_id: str | None = None) -> str:
             .order_by(Approval.requested_at)
         ).all()
     )
+    pending_task_approvals = {
+        approval.subject_id
+        for approval in approvals
+        if approval.subject_type == "task"
+    }
     all_events = list(
         session.scalars(select(Event).order_by(Event.sequence.desc()).limit(40)).all()
     )
@@ -415,7 +458,7 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
 </form></details>"""
         actions = f"""<section class="card"><h2>Orchestrate <span class="hint">Create task → Schedule → Review → Done</span></h2>
 <div class="actions">{project_form}
-{_action_form('/schedule', 'Schedule ready', [('project_id', selected.id, 'string'), ('max_tasks', 4, 'int')], cls='btn primary')}
+{_action_form('/schedule', 'Schedule ready', [('project_id', selected.id, 'string'), ('max_tasks', 4, 'int'), ('background', True, 'bool')], cls='btn primary')}
 {memory_form}{approval_form}</div></section>"""
     else:
         meta = ""
@@ -440,7 +483,7 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
 <li><b>Review</b> the result and decide any <b>pending approvals</b> here.</li>
 <li><b>Complete</b> the task when it looks right.</li>
 </ol>
-<p class="muted" style="margin:12px 0 0">With <code>COS_RUNTIME=model</code>, Schedule runs the configured model and moves work straight to Review. With <code>auto</code>, this screen keeps the deterministic dry run; live Herdr control stays host-only.</p>
+<p class="muted" style="margin:12px 0 0">With <code>COS_RUNTIME=model</code>, the app's tool-using agent reads the project, proposes scoped edits/commands, and pauses for approval when needed; Schedule then runs in the background and the console polls for progress. Writes and commands are approved here, by a human. With <code>auto</code>, this screen keeps the deterministic dry run; live Herdr control stays host-only and optional.</p>
 </section>"""
         project_cards = "".join(
             f'<a class="card" style="display:block" href="/ui?project={_e(p.id)}">'
@@ -456,20 +499,27 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
     ]
     board_rows = []
     for task in tasks[:60]:
-        action = _NEXT_ACTION.get(task.status)
-        if action is None:
-            next_cell = (
-                '<span class="muted">Schedule above</span>' if task.status == "ready"
-                else '<span class="muted">—</span>'
-            )
+        if task.status == "approval_required" and task.id in pending_task_approvals:
+            next_cell = '<span class="muted">Decide approval below</span>'
         else:
-            suffix, status, label = action
-            url = f"/tasks/{_e(task.id)}{suffix}"
-            if suffix == "/review":
-                fields = [("approve", True, "bool"), ("reviewer", "you", "string")]
+            action = _NEXT_ACTION.get(task.status)
+            if action is None:
+                next_cell = (
+                    '<span class="muted">Schedule above</span>' if task.status == "ready"
+                    else '<span class="muted">—</span>'
+                )
             else:
-                fields = [] if suffix == "/prepare" else [("status", status, "string")]
-            next_cell = _action_form(url, label, fields, cls="btn small")
+                suffix, status, label = action
+                url = f"/tasks/{_e(task.id)}{suffix}"
+                if suffix == "/review":
+                    fields = [("approve", True, "bool"), ("reviewer", "you", "string")]
+                else:
+                    fields = (
+                        []
+                        if suffix in ("/prepare", "/resume")
+                        else [("status", status, "string")]
+                    )
+                next_cell = _action_form(url, label, fields, cls="btn small")
         cells = [
             f"<code>{_e(task.id)}</code>",
             *([f'<span class="muted">{_e(task_project.get(task.id))}</span>'] if not selected else []),
@@ -500,10 +550,11 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
             _pill(approval.risk),
             _e((approval.rationale or "")[:100]),
             _e(approval.requested_by),
+            _e((approval.evidence_ref or "").split("\\")[-1].split("/")[-1] or "—"),
             decide,
         ])
     approval_card = f"""<section class="card"><h2>Pending approvals <span class="hint">human decision only</span></h2>
-{_table(['ID','Action','Risk','Rationale','Requested by','Decision'],approval_rows,'Queue is clear.')}</section>"""
+{_table(['ID','Action','Risk','Rationale','Requested by','Evidence','Decision'],approval_rows,'Queue is clear.')}</section>"""
 
     agent_rows = [
         [_e(a.name), _e(a.role), _e(a.scope), _e(a.kind), _pill(a.status), _e(a.herdr_pane_id or "-")]
@@ -526,6 +577,19 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
     ]
     event_card = f"""<section class="card"><h2>Recent events</h2>
 {_table(['Seq','Event','Aggregate','Actor'],event_rows)}</section>"""
+
+    tool_events = [e for e in events if e.event_type.startswith("TOOL_")]
+    tool_rows = [
+        [
+            f"<code>{_e(e.task_id or '-')}</code>",
+            _e(e.event_type),
+            _e((e.payload or {}).get("tool", "-")),
+            _e((e.payload or {}).get("error") or (e.payload or {}).get("approval_id") or (e.payload or {}).get("path") or (e.payload or {}).get("command") or "-"),
+        ]
+        for e in tool_events[:20]
+    ]
+    tool_card = f"""<section class="card"><h2>Tool activity <span class="hint">scoped project tools</span></h2>
+{_table(['Task','Event','Tool','Detail'],tool_rows,'No tool activity yet. Run a task with COS_RUNTIME=model.')}</section>"""
 
     budget_rows = [
         [_e(b.scope_type), _e(b.scope_id),
@@ -573,7 +637,8 @@ Auto-refresh every 30s.<br>SQLite is the source of truth.
         part for part in (
             notice, hero, actions, guide if not selected else "",
             overview_cards if not selected else "", board, approval_card,
-            agent_card, memory_card, evaluation_card, run_card, event_card, budget_card,
+            tool_card, agent_card, memory_card, evaluation_card, run_card,
+            event_card, budget_card,
         ) if part
     )
 

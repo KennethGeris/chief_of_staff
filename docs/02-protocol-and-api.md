@@ -28,8 +28,25 @@ Agent names follow `[a-z][a-z0-9_-]{0,31}`. Herdr states are `idle`, `working`, 
 | `COS_MODEL_API_KEY` | Optional bearer token; never persisted or logged |
 | `COS_MODEL_TEMPERATURE` | Sampling temperature, default `0` |
 | `COS_MODEL_MAX_TOKENS` | Optional `max_tokens` override |
+| `COS_MODEL_TOOLS_ENABLED` | Enable scoped project tools for task assignments, default `true` |
+| `COS_MODEL_TOOL_ROUNDS` | Maximum tool/model rounds before failing, default `6` |
+| `COS_MODEL_COMMAND_ALLOWLIST` | Comma-separated exact commands, default `pytest -q,python -m pytest -q,uv run pytest -q` |
+| `COS_MODEL_COMMAND_TIMEOUT_MS` | Command timeout, default `120000` |
+| `COS_MODEL_MAX_FILE_CHARS` | Read/proposal character cap, default `12000` |
 
-The prompt includes the validated task/PM packet and its JSON schema. The response must be a single JSON object; it is parsed, schema-validated, and written to the packet's result path. `RuntimePort.auto_collect` tells `assign_task` to collect that file immediately, so the task reaches Review without Herdr events. The model has no filesystem or shell tools; `files_changed` should normally be empty.
+For PM plan requests, the prompt includes the PM packet and `PMPlan` schema; the model must return one JSON object. For task assignments with tools enabled, the model receives OpenAI-style function schemas for:
+
+| Tool | Risk | Behavior |
+| --- | --- | --- |
+| `list_files` | low | Glob inside the project; hides `.git`, `.venv`, caches, and dependencies |
+| `read_file` | low | UTF-8 text from a contained path; denies `.env`, key/certificate files, and escapes |
+| `write_file` | medium | Writes a file only after a human grants an approval; stores a unified diff as evidence |
+| `replace_text` | medium | Exact one-shot patch with diff evidence and human approval |
+| `run_command` | high | Exact allowlist match, no shell metacharacters, timeout, and human approval |
+
+Every tool call emits `TOOL_EXECUTED`, `TOOL_DENIED`, or `TOOL_APPROVAL_REQUIRED` in the event log. A pending tool call writes `state/tool_runs/<RUN_ID>.json` and returns `PromptResult(pending=True)`. The orchestrator moves the task from `Running` to `Approval Required`. Manual resume is rejected while that decision is still pending; only a human Grant/Reject decision may unblock it. After the decision, `resume_task` re-dispatches the pending call: granted approvals are reused for that exact task/rationale, rejected approvals return a denial to the model, and the paused messages continue. Write and patch rationales include a content hash so an approval cannot be silently reused for different content. The final response must be a validated `task_result.v1` object and is written to the packet's result path. `files_changed` is overwritten with actual tool-written artifact paths whenever tools made changes.
+
+If an endpoint rejects function schemas, `ModelRuntime` retries once without tools and falls back to structured JSON. `RuntimePort.auto_collect` still collects the result immediately, so a completed tool loop reaches Review without Herdr events.
 
 ## Evaluation and learning protocol
 
@@ -182,12 +199,14 @@ Start with `uv run cos ui` (or `uvicorn cos.main:app`). All endpoints are local-
 | POST | `/tasks` | Create a task and move it straight to Ready (dashboard flow) |
 | POST | `/tasks/{id}/prepare` | Compressed Inbox/Planned → Ready action used by the simplified console |
 | POST | `/tasks/{id}/review` | Human approve/reject; records evaluation and learning memory |
+| POST | `/tasks/{id}/resume` | Resume a paused in-app tool run after human approval |
 | POST | `/tasks/{id}/dependencies` | Add a blocking dependency |
 | POST | `/tasks/{id}/transition` | Direct state transition (state machine enforced) |
 | GET | `/events?limit=50` | Recent audit events, including `TASK_EVALUATED` |
 | GET | `/evaluation?project_id=&task_id=` | Evaluation summary or one task's evaluation record |
 | POST | `/pm/cycle` | Run PM triage; retained for CLI/API, hidden in the dashboard |
-| POST | `/schedule` | Dependency/capacity-aware assignment |
+| POST | `/schedule` | Dependency/capacity-aware assignment; `background: true` returns a job ID |
+| GET | `/jobs` / `/jobs/{id}` | Background schedule/resume job status |
 | GET | `/memory?scope=&scope_id=&key=` | Read memory entries |
 | POST | `/memory` | Upsert a memory entry |
 | POST | `/memory/render` | Regenerate Markdown projection |
@@ -195,7 +214,7 @@ Start with `uv run cos ui` (or `uvicorn cos.main:app`). All endpoints are local-
 | POST | `/budgets` | Create/update a budget |
 | GET | `/approvals` | Pending approvals (expires stale ones) |
 | POST | `/approvals/request` | Explicitly request a human decision |
-| POST | `/approvals/{id}/decide` | Grant/reject (agent names are rejected) |
+| POST | `/approvals/{id}/decide` | Grant/reject (agent names are rejected); auto-resumes a paused tool run |
 
 Example:
 
@@ -203,8 +222,10 @@ Example:
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/pm/cycle `
   -ContentType application/json -Body '{"project_id":"PROJECT-0001","schedule":true}'
 
-# Dashboard flow: POST /schedule returns {"scheduled":["TASK-0001"]}.
+# CLI/API flow: POST /schedule returns {"scheduled":["TASK-0001"]}.
 # An empty list means there were no Ready tasks to assign.
+# Dashboard flow: POST /schedule with {"background":true} returns a job ID;
+# poll GET /jobs/{id} until status is succeeded or failed.
 ```
 
 ## Isolation plans

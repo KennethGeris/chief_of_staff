@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from cos.config import Settings
 from cos.db.models import Event, MemoryEntry, PermissionRule, Project, Task
+from cos.services.governance import seed_rules
 from cos.domain.task_machine import ALLOWED_TRANSITIONS, TaskStatus
 from cos.runtime.factory import get_runtime
 from cos.schemas.task import TaskResult
@@ -34,6 +35,8 @@ def _state_dirs(settings: Settings) -> str:
         settings.results_dir,
         settings.memory_dir,
         settings.evaluation_dir,
+        settings.proposals_dir,
+        settings.tool_runs_dir,
         settings.db_path.parent,
     ]
     missing = [str(path) for path in required if not path.is_dir()]
@@ -94,6 +97,23 @@ def _runtime(settings: Settings) -> str:
     return name
 
 
+def _tool_policy(session: Session | None) -> str:
+    if session is None:
+        return "skipped (no session)"
+    seed_rules(session)
+    required = {"tool.write_file", "tool.replace_text", "tool.run_command"}
+    rows = {
+        row.action_pattern: row.requires_approval
+        for row in session.scalars(select(PermissionRule)).all()
+    }
+    missing = sorted(required - set(rows))
+    if missing:
+        raise AssertionError(f"missing gated tool rules: {', '.join(missing)}")
+    if not all(rows[action] for action in required):
+        raise AssertionError("write and command tools must require human approval")
+    return "read-only tools open; writes and commands gated"
+
+
 def _model_config(settings: Settings) -> str:
     if settings.runtime.strip().lower() != "model":
         return "not selected"
@@ -115,6 +135,7 @@ def run_selfcheck(settings: Settings, session: Session | None = None) -> dict[st
         _check("task state machine", _task_machine),
         _check("runtime selection", lambda: _runtime(settings)),
         _check("model config", lambda: _model_config(settings)),
+        _check("tool policy", lambda: _tool_policy(session)),
     ]
     passed = sum(1 for check in checks if check["ok"])
     return {

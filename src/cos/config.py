@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     model_temperature: float = 0.0
     model_max_tokens: int | None = None
 
+    # Tool-using in-app runtime. Read-only tools are always available; writes
+    # and commands require human approval through the normal governance rules.
+    model_tools_enabled: bool = True
+    model_tool_rounds: int = 6
+    model_command_allowlist: str = "pytest -q,python -m pytest -q,uv run pytest -q"
+    model_command_timeout_ms: int = 120_000
+    model_max_file_chars: int = 12_000
+
     def ensure_dirs(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +52,8 @@ class Settings(BaseSettings):
         (self.state_dir / "briefings").mkdir(parents=True, exist_ok=True)
         (self.state_dir / "memory").mkdir(parents=True, exist_ok=True)
         (self.state_dir / "evaluation").mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "proposals").mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "tool_runs").mkdir(parents=True, exist_ok=True)
 
     @property
     def messages_dir(self) -> Path:
@@ -64,3 +74,19 @@ class Settings(BaseSettings):
     @property
     def evaluation_dir(self) -> Path:
         return self.state_dir / "evaluation"
+
+    @property
+    def proposals_dir(self) -> Path:
+        return self.state_dir / "proposals"
+
+    @property
+    def tool_runs_dir(self) -> Path:
+        return self.state_dir / "tool_runs"
+
+    @property
+    def command_allowlist(self) -> list[str]:
+        return [
+            item.strip()
+            for item in self.model_command_allowlist.split(",")
+            if item.strip()
+        ]

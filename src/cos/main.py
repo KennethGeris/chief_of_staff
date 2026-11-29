@@ -13,12 +13,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from cos.config import Settings
 from cos.db.base import utcnow
-from cos.db.models import Agent, Event, ExecutionBudget
+from cos.db.models import Agent, Approval, Event, ExecutionBudget, Task
 from cos.db.session import engine_for, init_db, make_session_factory
 from cos.domain.enums import RiskLevel, TaskStatus
 from cos.runtime.base import RuntimePort
 from cos.runtime.factory import get_runtime
 from cos.runtime.fake import FakeRuntime
+from cos.services.agent_resume import resume_task, tool_state_for_task
 from cos.services.budgets import attach_budget_to_project, ensure_budget
 from cos.services.governance import (
     GovernanceError,
@@ -29,6 +30,7 @@ from cos.services.governance import (
 )
 from cos.services.errors import OrchestrationError
 from cos.services.evaluation import evaluation_for_task, project_learning_summary
+from cos.services.jobs import JobManager
 from cos.services.memory import get_memory, render_scope, write_memory
 from cos.services.orchestrator import (
     create_task,
@@ -46,6 +48,7 @@ from cos.services.selfcheck import run_selfcheck
 from cos.ui import render_dashboard
 
 app = FastAPI(title="Chief of Staff API", version="0.1.0")
+job_manager = JobManager()
 
 
 @lru_cache(maxsize=1)
@@ -72,6 +75,56 @@ def get_session() -> Iterator[Session]:
 
 def _runtime(settings: Settings) -> RuntimePort:
     return get_runtime(settings, allow_fake=True) or FakeRuntime()
+
+
+def _close_runtime(runtime: RuntimePort | None) -> None:
+    close = getattr(runtime, "close", None)
+    if callable(close):
+        close()
+
+
+def _schedule_job(settings: Settings, project_id: str | None, max_tasks: int) -> dict:
+    with _session_factory()() as session:
+        runtime = _runtime(settings)
+        try:
+            runs = schedule_ready_tasks(
+                session,
+                runtime=runtime,
+                settings=settings,
+                project_id=project_id,
+                max_tasks=max_tasks,
+            )
+            session.commit()
+            return {"scheduled": [run.task_id for run in runs]}
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            _close_runtime(runtime)
+
+
+def _resume_job(settings: Settings, task_id: str, approval_id: str | None, actor: str) -> dict:
+    with _session_factory()() as session:
+        runtime = _runtime(settings)
+        if not hasattr(runtime, "resume_agent"):
+            _close_runtime(runtime)
+            raise RuntimeError("resume requires COS_RUNTIME=model")
+        try:
+            run = resume_task(
+                session,
+                task_id=task_id,
+                approval_id=approval_id,
+                runtime=runtime,
+                settings=settings,
+                actor=actor,
+            )
+            session.commit()
+            return {"task_id": task_id, "run_id": run.id, "run_status": run.status}
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            _close_runtime(runtime)
 
 
 class ProjectCreate(BaseModel):
@@ -124,6 +177,11 @@ class PMRequest(BaseModel):
 class ScheduleRequest(BaseModel):
     project_id: str | None = None
     max_tasks: int = 4
+    background: bool = False
+
+
+class ResumeRequest(BaseModel):
+    actor: str = "you"
 
 
 class MemoryWrite(BaseModel):
@@ -337,6 +395,43 @@ def post_review(
     }
 
 
+@app.post("/tasks/{task_id}/resume")
+def post_resume_task(
+    task_id: str,
+    payload: ResumeRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    """Resume an in-app tool run paused on a human approval."""
+    settings = Settings()
+    task = session.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"task not found: {task_id}")
+    if task.status != TaskStatus.APPROVAL_REQUIRED.value:
+        raise HTTPException(
+            status_code=400, detail=f"task {task_id} is not awaiting approval"
+        )
+    state = tool_state_for_task(settings, task_id)
+    if state is None:
+        raise HTTPException(
+            status_code=400, detail=f"task {task_id} has no paused tool run"
+        )
+    paused_approval_id = str(state.get("approval_id") or "")
+    if paused_approval_id:
+        approval = session.get(Approval, paused_approval_id)
+        if approval is not None and approval.status == "pending":
+            raise HTTPException(
+                status_code=400,
+                detail=f"approval {paused_approval_id} is still pending",
+            )
+    job_manager.configure(settings)
+    return job_manager.submit(
+        "resume",
+        lambda: _resume_job(settings, task_id, None, payload.actor),
+        project_id=task.project_id,
+        task_ids=[task_id],
+    )
+
+
 @app.post("/tasks/{task_id}/dependencies")
 def post_dependency(
     task_id: str, payload: DependencyCreate, session: Session = Depends(get_session)
@@ -414,13 +509,24 @@ def post_pm_cycle(payload: PMRequest, session: Session = Depends(get_session)) -
 @app.post("/schedule")
 def post_schedule(payload: ScheduleRequest, session: Session = Depends(get_session)) -> dict:
     settings = Settings()
-    runs = schedule_ready_tasks(
-        session,
-        runtime=_runtime(settings),
-        settings=settings,
-        project_id=payload.project_id,
-        max_tasks=payload.max_tasks,
-    )
+    if payload.background:
+        job_manager.configure(settings)
+        return job_manager.submit(
+            "schedule",
+            lambda: _schedule_job(settings, payload.project_id, payload.max_tasks),
+            project_id=payload.project_id,
+        )
+    runtime = _runtime(settings)
+    try:
+        runs = schedule_ready_tasks(
+            session,
+            runtime=runtime,
+            settings=settings,
+            project_id=payload.project_id,
+            max_tasks=payload.max_tasks,
+        )
+    finally:
+        _close_runtime(runtime)
     return {"scheduled": [run.task_id for run in runs]}
 
 
@@ -547,4 +653,38 @@ def post_approval_decision(
         )
     except GovernanceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"id": approval.id, "status": approval.status}
+
+    job: dict | None = None
+    if approval.subject_type == "task" and approval.status in {"granted", "rejected"}:
+        task = session.get(Task, approval.subject_id)
+        settings = Settings()
+        if (
+            task is not None
+            and task.status == TaskStatus.APPROVAL_REQUIRED.value
+            and tool_state_for_task(settings, task.id) is not None
+        ):
+            # Commit the human decision before the worker observes it.
+            session.commit()
+            job_manager.configure(settings)
+            job = job_manager.submit(
+                "resume",
+                lambda: _resume_job(
+                    settings, task.id, approval.id, payload.decided_by
+                ),
+                project_id=task.project_id,
+                task_ids=[task.id],
+            )
+    return {"id": approval.id, "status": approval.status, "job": job}
+
+
+@app.get("/jobs")
+def list_jobs(project_id: str | None = None) -> list[dict]:
+    return job_manager.list(project_id=project_id)
+
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: str) -> dict:
+    job = job_manager.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
+    return job

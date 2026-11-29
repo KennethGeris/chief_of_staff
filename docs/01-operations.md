@@ -8,7 +8,7 @@ uv run cos init
 uv run pytest -q
 ```
 
-`cos init` creates `state/db/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, and `memory` directories. All state is local to `state/` under the app root. There is no remote or CI configured in this app.
+`cos init` creates `state/db/cos.db` (SQLite), seeds the permission rules and the Global CoS agent, and makes the `messages`, `results`, `briefings`, `memory`, `evaluation`, `proposals`, and `tool_runs` directories. All state is local to `state/` under the app root. There is no remote or CI configured in this app.
 
 Configuration is read from `COS_*` environment variables (or a local `.env`):
 
@@ -20,6 +20,11 @@ Configuration is read from `COS_*` environment variables (or a local `.env`):
 | `COS_HERDR_BIN` | `herdr` | Herdr CLI binary |
 | `COS_DEFAULT_AGENT_KIND` | `opencode` | Runtime kind for seeded agents |
 | `COS_AGENT_TIMEOUT_MS` | `120000` | Agent prompt/wait timeout |
+| `COS_MODEL_TOOLS_ENABLED` | `true` | Enable scoped project tools in the model runtime |
+| `COS_MODEL_TOOL_ROUNDS` | `6` | Maximum tool/model rounds per task |
+| `COS_MODEL_COMMAND_ALLOWLIST` | `pytest -q,python -m pytest -q,uv run pytest -q` | Exact commands the agent may request |
+| `COS_MODEL_COMMAND_TIMEOUT_MS` | `120000` | Allowlisted command timeout |
+| `COS_MODEL_MAX_FILE_CHARS` | `12000` | Read/proposal character cap |
 
 The pilot repositories (`restaurant_management`, `stock_trader`) are registered only as work directories. This app never pushes to or modifies their git remotes.
 
@@ -92,9 +97,27 @@ $env:COS_MODEL_API_KEY = "your-key"
 uv run cos task schedule --project PROJECT-0002
 ```
 
-For a local Ollama server use `http://127.0.0.1:11434/v1` on the host, or `http://host.docker.internal:11434/v1` from the container. The model has no shell/file tools: it receives the validated task packet plus scoped memory and must return a `TASK_COMPLETED` JSON document. The app writes and validates `state/results/<RUN>.json`, consumes the run budget, and moves the task to Review immediately. `cos monitor` is not needed in this mode; approval rules and human review are unchanged.
+For a local Ollama server use `http://127.0.0.1:11434/v1` on the host, or `http://host.docker.internal:11434/v1` from the container. `cos monitor` is not needed in this mode; approval rules and human review are unchanged.
 
-Model calls currently complete synchronously inside `schedule`, so keep `COS_AGENT_TIMEOUT_MS` realistic for the selected model.
+The model runtime is now tool-using. For a task assignment it receives the validated packet plus scoped memory and can call:
+
+- `list_files` and `read_file` inside the registered project, with `.git`, secrets, keys, caches, and path escapes denied.
+- `write_file` and `replace_text`, which pause the task and store a unified diff under `state/proposals/` until a human grants an approval.
+- `run_command`, limited to an exact `COS_MODEL_COMMAND_ALLOWLIST` entry, no shell metacharacters, with `COS_MODEL_COMMAND_TIMEOUT_MS`.
+
+Read-only tools are allowed immediately. Writes and commands are denied by default and require `uv run cos approval decide <ID> --decision granted --by you` (or the dashboard's Grant button). Every tool call is audited as `TOOL_EXECUTED`, `TOOL_DENIED`, or `TOOL_APPROVAL_REQUIRED`.
+
+When approval is required, the task moves to `Approval Required`; the paused conversation is stored at `state/tool_runs/<RUN>.json`. Manual resume is blocked until the recorded approval is granted or rejected, so the task board shows "Decide approval below" instead of a Resume button. After the decision, the app re-dispatches that exact tool call and continues the same model conversation. You can also resume manually after deciding:
+
+```powershell
+uv run cos task resume TASK-0003
+```
+
+The final response must be a `TASK_COMPLETED` document. The app writes and validates `state/results/<RUN>.json`, overwrites `files_changed` with actual tool-written artifacts, consumes the run budget, and moves the task to Review.
+
+CLI `task schedule` remains synchronous. The dashboard uses `POST /schedule` with `background: true` and polls `GET /jobs/{id}`, so slow models do not block the page. Keep `COS_AGENT_TIMEOUT_MS` realistic for the selected model.
+
+In Docker, pilot repos are still mounted read-only. Container-side read-only tools work; writes are rejected by the filesystem. Use the host runtime (`./app local`) for approval-gated edits to a pilot project. Nothing in the tool layer touches git remotes.
 
 ## Self-check, evaluation, and learning
 
@@ -174,7 +197,7 @@ uv run cos budget set project PROJECT-0001 --max-runs 20 --max-minutes 600
 uv run cos budget list
 ```
 
-Default rules requiring approval include `deploy.production`, `external.communication`, `purchase`, `data.delete`, `security.infrastructure`, `irreversible`, `scope.expand`, and `budget.exceed`. Exceeding a budget raises an `ApprovalRequiredError` before assignment.
+Default rules requiring approval include `deploy.production`, `external.communication`, `purchase`, `data.delete`, `security.infrastructure`, `irreversible`, `scope.expand`, `budget.exceed`, `tool.write_file`, `tool.replace_text`, and `tool.run_command`. Read-only `tool.read_file` and `tool.list_files` are low-risk and allowed. Exceeding a budget raises an `ApprovalRequiredError` before assignment.
 
 ## Memory
 
@@ -212,14 +235,16 @@ Open `http://127.0.0.1:8765/ui`. The console is project-first: the left sidebar 
 - **Overview** — short orchestration guide, project cards, global task board, approval queue, specialists, runs, events and budgets. Add a project here with `+ Add project`.
 - **Project view** (`/ui?project=PROJECT-0001`) — project details, scoped task board and specialists, plus an `Orchestrate` bar with: new task, schedule ready, memory note and approval request. The PM cycle is intentionally hidden from the screen. Each approval has an inline Grant/Reject control; each task has at most one contextual action (`Prepare`, `Start`, `Review`, `Complete`, or `Retry`). The Evaluation card summarizes learned review outcomes.
 
-The page auto-refreshes every 30 seconds unless a form field is focused. Action results are stored briefly in `sessionStorage` and shown after the refresh, so an empty schedule or a successful assignment is always visible. All actions call the same JSON endpoints documented in `docs/02-protocol-and-api.md`; no separate dashboard backend is involved. With `COS_RUNTIME=model`, **Schedule ready** runs the configured model and puts the task straight into Review. With the default `auto` runtime it remains a deterministic dry run unless initiated from a Herdr pane.
+The page auto-refreshes every 30 seconds unless a form field is focused. Action results are stored briefly in `sessionStorage` and shown after the refresh, so an empty schedule or a successful assignment is always visible. All actions call the same JSON endpoints documented in `docs/02-protocol-and-api.md`; no separate dashboard backend is involved.
+
+With `COS_RUNTIME=model`, **Schedule ready** submits a background job and the console polls `/jobs/{id}` until the tool loop finishes. Tool activity is visible in its own card, and any pending write/command approval appears with its evidence file in the approvals table. Grant or Reject resumes the paused task automatically. With the default `auto` runtime it remains a deterministic dry run unless initiated from a Herdr pane; Herdr stays an optional live-pane transport.
 
 ## Verification checklist
 
 ```powershell
-uv run pytest -q                       # 80 passed, 1 deprecation warning
+uv run pytest -q                       # 88 passed, 1 deprecation warning
 uv run cos --help
-uv run cos selfcheck                   # 6/6 local checks
+uv run cos selfcheck                   # 7/7 local checks
 uv run cos eval report
 uv run alembic upgrade head            # fresh DB: baseline + agent capacity migration
 ```

@@ -27,7 +27,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 COPY --from=deps /app/.venv /app/.venv
 COPY . .
 RUN uv sync --frozen --no-dev \
-    && mkdir -p state/messages state/results state/briefings state/memory state/evaluation \
+    && mkdir -p state/messages state/results state/briefings state/memory state/evaluation state/proposals state/tool_runs \
     && chmod +x docker-entrypoint.sh
 
 EXPOSE 8765

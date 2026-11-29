@@ -13,7 +13,7 @@ Local-first orchestration platform for multiple projects, persistent PM agents, 
 ```powershell
 uv sync
 uv run cos init
-uv run pytest -q        # 80 tests
+uv run pytest -q        # 88 tests
 uv run cos ui           # local dashboard at http://127.0.0.1:8765/ui
 ```
 
@@ -46,14 +46,16 @@ $env:COS_MODEL_API_KEY = "your-key"
 uv run cos task schedule --project PROJECT-0002
 ```
 
-The model receives the existing task packet and scoped memory, then returns a validated `TASK_COMPLETED` JSON document. The app writes it to `state/results/<RUN>.json`, validates it, consumes the run budget, and moves the task to Review immediately. No Herdr pane, socket, or `cos monitor` step is needed. Approval rules and human review are unchanged. The model has no shell or file tools in this version, so it produces structured analysis/reports rather than editing repositories.
+The app now orchestrates agents itself. The model receives the task packet and scoped memory, then uses project-scoped tools to list/read files, propose writes/patches with unified diffs, and run allowlisted commands. Read-only tools run immediately; writes and commands pause the task until a human grants an approval in the CLI or dashboard. The paused conversation lives in `state/tool_runs/<RUN>.json`, and `cos task resume TASK-0001` continues it after a decision. The final `TASK_COMPLETED` JSON is written to `state/results/<RUN>.json`, validated, evaluated against real tool artifacts, charged to the budget, and moved to Review. No Herdr pane, socket, or `cos monitor` step is needed.
+
+The dashboard's **Schedule ready** runs this loop as a local background job and polls `GET /jobs/{id}` for progress. In Docker, pilot repos are read-only, so container-side agents can inspect them but cannot write; use `./app local` for approval-gated edits. Nothing here touches a git remote.
 
 ## Self-check, evaluation, and learning
 
 The app now checks and improves its own operating loop without changing pilot repositories:
 
 ```powershell
-uv run cos selfcheck          # 6 local integrity checks; writes state/evaluation/*.json
+uv run cos selfcheck          # 7 local integrity checks; writes state/evaluation/*.json
 uv run cos eval report        # project scores and recurring lessons
 uv run cos eval task TASK-0001 --json
 ```

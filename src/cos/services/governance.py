@@ -24,6 +24,11 @@ DEFAULT_RULES: list[tuple[str, str, RiskLevel, bool]] = [
     ("irreversible", "Take an irreversible action", RiskLevel.HIGH, True),
     ("scope.expand", "Expand project scope significantly", RiskLevel.MEDIUM, True),
     ("budget.exceed", "Exceed a configured execution budget", RiskLevel.HIGH, True),
+    ("tool.read_file", "Read a file inside the registered project", RiskLevel.LOW, False),
+    ("tool.list_files", "List files inside the registered project", RiskLevel.LOW, False),
+    ("tool.write_file", "Write or replace a file in the project", RiskLevel.MEDIUM, True),
+    ("tool.replace_text", "Patch text in a project file", RiskLevel.MEDIUM, True),
+    ("tool.run_command", "Run an allowlisted project command", RiskLevel.HIGH, True),
 ]
 
 
