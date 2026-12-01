@@ -10,6 +10,11 @@ def _env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("COS_ROOT", str(tmp_path))
     monkeypatch.setenv("COS_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("COS_DB_PATH", str(tmp_path / "state" / "cos.db"))
+    # Ignore a host .env.local provider selection so CLI guard tests stay deterministic.
+    monkeypatch.setenv("COS_RUNTIME", "auto")
+    monkeypatch.setenv("COS_MODEL_PROFILE", "custom")
+    monkeypatch.setenv("COS_MODEL_NAME", "qwen2.5-coder")
+    monkeypatch.setenv("COS_MODEL_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.delenv("HERDR_ENV", raising=False)
     monkeypatch.delenv("HERDR_PANE_ID", raising=False)
 

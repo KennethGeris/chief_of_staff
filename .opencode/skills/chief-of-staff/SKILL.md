@@ -15,12 +15,15 @@ This project is a local-first orchestration platform rooted at the current repos
 - Work is exchanged as validated JSON files (`TASK_ASSIGNED` packets, `TASK_COMPLETED` results, `PM_PLAN` plans). Never scrape terminal output for deliverables.
 - Specialist agents are named per project (for example `dev-platoric`, `dev-stock`) so contexts do not bleed across projects.
 
-Read `docs/03-tech-design.md` for diagrams and detailed design; `docs/01-operations.md` for runbooks; and `docs/02-protocol-and-api.md` for wire formats.
+Read `docs/03-tech-design.md` for diagrams and detailed design, `docs/04-ecosystem.md` for the Mermaid visual index, `docs/05-progress.md` for current status, `docs/01-operations.md` for runbooks, and `docs/02-protocol-and-api.md` for wire formats. Use the `cos-technical-design` skill for the compact architecture map and change checklist.
 
 ## Command map
 
 ```powershell
 uv run cos init
+uv run cos provider list
+uv run cos provider use opencode --model opencode/big-pickle
+uv run cos provider check opencode
 uv run cos project add "Restaurant Management" ..\restaurant_management
 uv run cos project list
 uv run cos project attach PROJECT-0001       # from a Herdr pane, for projects added outside Herdr
@@ -39,11 +42,11 @@ uv run cos ui
 
 ## Docker launcher
 
-`./app start` (PowerShell) or `./app.sh start` (Git Bash/WSL) builds and starts the dashboard/API container at `http://127.0.0.1:8765/ui`. Use `./app cli <args>` to run `cos` inside it, `./app logs` to follow output, and `./app down` to remove it. The container has no Herdr CLI/socket access; live Herdr control still uses a host Herdr pane and `./app local`. Set `COS_RUNTIME=model` plus `COS_MODEL_BASE_URL`, `COS_MODEL_NAME`, and optionally `COS_MODEL_API_KEY` in `.env.local` to run agents through an OpenAI-compatible model API from the container.
+`./app start` (PowerShell) or `./app.sh start` (Git Bash/WSL) builds and starts the dashboard/API container at `http://127.0.0.1:8765/ui`. Use `./app cli <args>` to run `cos` inside it, `./app logs` to follow output, and `./app down` to remove it. The container has no Herdr CLI/socket access and no OpenCode CLI. Compose pins `COS_RUNTIME=auto`, so provider-backed runs use `./app local` on the host; live Herdr control also stays on the host from a managed pane.
 
 ## Dashboard orchestration
 
-`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. The simplified flow is **Create task → Schedule → Review → Done**: newly created tasks go straight to Ready, the PM cycle is hidden from the screen, and each task row has at most one contextual action. `Orchestrate` also stores memory notes and requests approvals; approvals are decided inline by a human. Results are persisted across the 30-second auto-refresh so they are never silently lost. The Evaluation card shows stored scores and recurring lessons; the Complete action calls `/tasks/<id>/review` so UI reviews feed the learning loop. These actions call the same JSON endpoints as the CLI. With `COS_RUNTIME=model`, Schedule runs the configured model and moves tasks to Review immediately; with `auto`, it is a dry run unless launched from a Herdr pane.
+`/ui` is a project-first console. Select a project in the sidebar for `/ui?project=<id>`. The simplified flow is **Create task → Schedule → Review → Done**: newly created tasks go straight to Ready, the PM cycle is hidden from the screen, and each task row has at most one contextual action. `Orchestrate` also stores memory notes and requests approvals; approvals are decided inline by a human. Results are persisted across the 30-second auto-refresh so they are never silently lost. The Evaluation card shows stored scores and recurring lessons; the Complete action calls `/tasks/<id>/review` so UI reviews feed the learning loop. These actions call the same JSON endpoints as the CLI. With `COS_RUNTIME=model` and a configured provider profile, Schedule runs the approval-gated model tool loop and moves tasks to Review immediately; with `auto`, it is a dry run unless launched from a Herdr pane.
 
 ## Guardrails
 

@@ -18,6 +18,12 @@ def settings(tmp_path: Path) -> Settings:
         root=tmp_path,
         state_dir=tmp_path / "state",
         db_path=tmp_path / "state" / "cos.db",
+        # Neutral defaults keep tests independent of a host .env.local that may
+        # select a live provider for local development.
+        runtime="auto",
+        model_profile="custom",
+        model_name="qwen2.5-coder",
+        model_base_url="http://127.0.0.1:11434/v1",
     )
     cfg.ensure_dirs()
     return cfg

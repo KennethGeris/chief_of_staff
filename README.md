@@ -1,65 +1,139 @@
 # Chief of Staff AI
 
-Local-first orchestration platform for multiple projects, persistent PM agents, and shared specialists. This app is standalone: it does not modify or publish any other repository, and it has no GitHub remote.
+Local-first orchestration platform for multiple projects, persistent PM agents, shared specialists, human approvals, budgets, memory, evaluation, CLI/API, and a dashboard.
 
-- [Architecture and build status](docs/00-architecture-review.md)
-- [Technical design](docs/03-tech-design.md) — formal design, component/task/event/data diagrams, failure modes
-- [Operations guide](docs/01-operations.md) — setup, CLI workflow, live Herdr steps, monitoring, dashboard
-- [Protocol and API](docs/02-protocol-and-api.md) — Herdr CLI/socket protocol, task packets and results, REST endpoints
-- [Agent skills](.opencode/skills/) — project-scoped OpenCode skills for CoS operations
+This app is standalone: no GitHub remote, no push, no CI. Pilot repositories are registered only as work directories; their git state is never modified or published by this app.
 
-## Setup
+> **Status:** All phases are implemented and committed in local history; the provider layer landed in `c7fe28b` and adds free OpenCode CLI transport. Automated checks pass: **95 tests** (1 warning), **7/7** self-checks, and a healthy Docker core/API/dashboard. The host launcher is configured for `opencode/big-pickle`; `TASK-0002` is in `Review` and intentionally awaits a human decision. No remote is configured and pilot repo git state is untouched. See [`docs/05-progress.md`](docs/05-progress.md) for the live checklist, [`docs/03-tech-design.md`](docs/03-tech-design.md) for architecture, and [`docs/04-ecosystem.md`](docs/04-ecosystem.md) for the visual map.
+
+## Stack
+
+| Layer | Choice |
+| --- | --- |
+| Core | Python 3.12, Typer CLI, FastAPI, server-rendered dashboard |
+| Persistence | SQLite + Alembic; JSON/Markdown evidence under `state/` |
+| Orchestration | Deterministic services, persistent PM agents, per-project specialists |
+| Runtime | In-app `ModelRuntime` primary; Herdr optional behind `RuntimePort` |
+| Providers | OpenCode CLI, OpenAI-compatible chat, Ollama, Claude/Copilot via OpenCode |
+| Safety | Permission rules, human approvals, budgets, scoped tools, validated JSON |
+| Local runtime | Docker Compose or host `uv`; `app.sh` / `app.ps1` launcher |
+
+## Quick start
 
 ```powershell
 uv sync
 uv run cos init
-uv run pytest -q        # 88 tests
-uv run cos ui           # local dashboard at http://127.0.0.1:8765/ui
+uv run cos provider use opencode --model opencode/big-pickle
+uv run cos provider check opencode
+uv run pytest -q
+uv run cos ui
 ```
 
-## Docker / launcher
+Open <http://127.0.0.1:8765/ui>. The dashboard flow is deliberately short: **Create task → Schedule → Review → Done**. Tasks created in the UI go straight to `Ready`; the PM cycle stays available in the CLI and API.
 
-The repo includes the same `./app` launcher pattern used by the restaurant management app:
+For an isolated container, use the launcher. PowerShell users run `./app`; Git Bash/WSL users run `./app.sh`:
 
 ```powershell
-./app start                       # build + start container at http://127.0.0.1:8765/ui
+./app start                       # build + start container
 ./app cli project list            # run cos inside the container
-./app logs                        # follow container logs
-./app down                        # stop and remove the container
+./app logs                        # follow logs
+./app down                        # stop and remove container/network
+./app local                       # host dashboard with local model providers
 ```
 
-From Git Bash/WSL, use `./app.sh` instead of `./app`. The container persists state in `./state` and mounts the pilot repos under `/workspaces/...` read-only. Live Herdr control still belongs in a host Herdr pane; use `./app local` for that workflow.
+The container persists state in `./state`, mounts pilot repos read-only under `/workspaces/`, and has no Herdr CLI or socket access. Docker Compose pins `COS_RUNTIME=auto`, so provider-backed runs use `./app local`.
 
-## Dashboard
-
-`http://127.0.0.1:8765/ui` is a project-first console with a deliberately short flow: **Create task → Schedule → Review → Done**. Pick a project in the sidebar to see its board, specialists, budget, memory, runs and approvals. Tasks created in the UI go straight to Ready; the PM cycle is no longer exposed on the screen (it remains available in the CLI/API). Action results survive the automatic refresh so a schedule is never silently "nothing happened".
-
-## In-app model runtime
-
-Herdr is no longer required for orchestration. Set `COS_RUNTIME=model` and point the app at any OpenAI-compatible chat completions endpoint (OpenAI, Ollama, vLLM, LM Studio, etc.):
+## Provider profiles
 
 ```powershell
-$env:COS_RUNTIME = "model"
-$env:COS_MODEL_BASE_URL = "https://api.openai.com/v1"
-$env:COS_MODEL_NAME = "gpt-4o-mini"
-$env:COS_MODEL_API_KEY = "your-key"
-uv run cos task schedule --project PROJECT-0002
+uv run cos provider list
+uv run cos provider models opencode
+uv run cos provider use opencode --model opencode/big-pickle
+uv run cos provider check opencode
 ```
 
-The app now orchestrates agents itself. The model receives the task packet and scoped memory, then uses project-scoped tools to list/read files, propose writes/patches with unified diffs, and run allowlisted commands. Read-only tools run immediately; writes and commands pause the task until a human grants an approval in the CLI or dashboard. The paused conversation lives in `state/tool_runs/<RUN>.json`, and `cos task resume TASK-0001` continues it after a decision. The final `TASK_COMPLETED` JSON is written to `state/results/<RUN>.json`, validated, evaluated against real tool artifacts, charged to the budget, and moved to Review. No Herdr pane, socket, or `cos monitor` step is needed.
+| Profile | Transport | Use for |
+| --- | --- | --- |
+| `opencode` | OpenCode CLI | Free `opencode/*` chat models; no Console key |
+| `claude` | OpenCode CLI | Claude through `opencode auth login anthropic` |
+| `copilot` | OpenCode CLI | Copilot through `opencode auth login` |
+| `openai` / `custom` | Chat completions | Direct OpenAI-compatible endpoints |
+| `ollama` | Chat completions | Local Ollama server |
+| `opencode-console` | Chat completions | Paid OpenCode Console inference |
 
-The dashboard's **Schedule ready** runs this loop as a local background job and polls `GET /jobs/{id}` for progress. In Docker, pilot repos are read-only, so container-side agents can inspect them but cannot write; use `./app local` for approval-gated edits. Nothing here touches a git remote.
+Free-tier Console chat models are only reachable from inside OpenCode; direct inference returns HTTP `403` for them. `cos provider use` writes only `COS_RUNTIME`, `COS_MODEL_PROFILE`, `COS_MODEL_NAME`, and `COS_MODEL_BASE_URL` for chat profiles. It never writes API keys. OpenCode runs from `state/opencode/` with all permissions denied, so the app remains the only tool executor and approval authority.
 
-## Self-check, evaluation, and learning
-
-The app now checks and improves its own operating loop without changing pilot repositories:
+## Typical workflow
 
 ```powershell
-uv run cos selfcheck          # 7 local integrity checks; writes state/evaluation/*.json
-uv run cos eval report        # project scores and recurring lessons
-uv run cos eval task TASK-0001 --json
+uv run cos project add "Stock Trader" ../stock_trader --max-runs 20
+uv run cos task create PROJECT-0002 "Inspect project" --criteria "Report top-level files"
+uv run cos task schedule --project PROJECT-0002 --max-tasks 1
+uv run cos task review TASK-0002 --approve --by you
+uv run cos eval report --project PROJECT-0002
 ```
 
-Completing a review records a `TASK_EVALUATED` audit event, stores a numeric score in `task.validation`, and writes a sanitized project-scoped `eval-<TASK>` memory. Those memories are already included in future task packets, so the next assignment sees the lessons. Free-form reviewer notes are used only as a presence signal; note text is not persisted in memory or review events.
+Run `uv run cos pm cycle --project PROJECT-0001` when you want CLI/API decomposition of inbox tasks. The dashboard intentionally hides that step.
 
-Run from inside a Herdr pane only when you want live Herdr control. Projects added outside Herdr can be attached later with `uv run cos project attach PROJECT-0001` from a managed pane. The default `COS_RUNTIME=auto` preserves that behavior; unit tests use a fake runtime.
+## Safety model
+
+- High-risk actions deny by default and require a human decision.
+- Only a human may grant or reject approvals; agents cannot self-approve.
+- Writes and commands are gated; read-only scoped tools run immediately.
+- Every tool call is audited as `TOOL_EXECUTED`, `TOOL_DENIED`, or `TOOL_APPROVAL_REQUIRED`.
+- Results must be valid `TASK_COMPLETED` JSON with non-empty validation evidence.
+- Context packets include only global, current-project, operational, and the agent's own memory.
+- Reviewer note text is never persisted in memory or review events.
+- Pilot repositories are read-only with respect to git operations.
+
+## Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `uv run cos init` | Create SQLite DB, seed policy, and prepare `state/` |
+| `uv run cos provider use ...` | Select a non-secret provider profile in `.env.local` |
+| `uv run cos task schedule` | Run dependency/capacity-aware assignment or the model tool loop |
+| `uv run cos task review` | Human approve/reject with evaluation and learning |
+| `uv run cos selfcheck` | Run 7/7 local integrity checks |
+| `uv run pytest -q` | Run the 95-test automated suite |
+| `uv run cos ui` | Serve the local dashboard at `http://127.0.0.1:8765/ui` |
+| `./app start` / `./app local` | Start the container or host dashboard |
+
+## Repository layout
+
+```text
+src/cos/
+  cli.py, main.py, ui.py           CLI, FastAPI, dashboard
+  domain/                          task machine, enums
+  schemas/                         task, message, provider, evaluation envelopes
+  services/                        orchestrator, PM, scheduler, governance, budgets, memory
+  runtime/                         RuntimePort, Herdr, ModelRuntime, providers, tools, socket
+migrations/                        Alembic schema versions
+docs/                              architecture, operations, protocol, design, ecosystem, progress
+.opencode/skills/                   six project-scoped agent skills
+state/                             SQLite DB, messages, results, memory, evidence, OpenCode config
+tests/                             unit, API, CLI, runtime, provider tests
+app.sh / app.ps1                   launcher
+docker-compose.yml                 deterministic container topology
+```
+
+## Verification
+
+```powershell
+uv run pytest -q                       # 95 passed, 1 warning
+uv run cos selfcheck                   # 7/7 local checks
+uv run cos provider check opencode     # free models via OpenCode CLI
+docker compose config --quiet
+```
+
+Live Herdr behavior remains a host-side check from a managed pane; it is intentionally not automated. See the operations guide for that checklist.
+
+## Documentation
+
+- [Technical design](docs/03-tech-design.md) — architecture, data model, runtime transports, failure modes
+- [Ecosystem map](docs/04-ecosystem.md) — Mermaid visual index of the system, lifecycle, providers, data model, and roadmap
+- [Progress](docs/05-progress.md) — phase checklist, verification status, and session log
+- [Operations](docs/01-operations.md) — setup, provider setup, CLI workflow, Docker, Herdr, dashboard
+- [Protocol and API](docs/02-protocol-and-api.md) — task packets, results, provider transports, REST endpoints
+- [Architecture review](docs/00-architecture-review.md) — original decisions and build status
+- [Agent skills](.opencode/skills/) — project-scoped OpenCode skills, including [COS technical design](.opencode/skills/cos-technical-design/SKILL.md)

@@ -1,6 +1,8 @@
 # Chief of Staff — Technical Design
 
-Status: implemented (all phases). Source of truth for behavior is the code and tests; this document explains the design intent, boundaries, and operating model.
+Last updated: 2026-12-01
+
+Visual index: [`docs/04-ecosystem.md`](./04-ecosystem.md) — Mermaid diagrams for the system, task lifecycle, provider/tool boundary, data model, roadmap, and runtime topology. Current status: [`docs/05-progress.md`](./05-progress.md). Source of truth for behavior is the code and tests; this document explains the design intent, boundaries, and operating model.
 
 ## 1. Purpose and scope
 
@@ -34,6 +36,9 @@ flowchart LR
     RT --> HD[Herdr 0.9.5 CLI]
     HD --> PANE[OpenCode agent panes]
     RT --> MR[ModelRuntime - in-app tool loop]
+    MR --> PROV[Provider profiles]
+    PROV --> OCLI[OpenCode CLI - free models]
+    PROV --> CHAT[Chat completions API]
     MR --> TOOLS[WorkspaceTools - scoped files and commands]
     CORE --> PM[Persistent PM agents]
     PM --> PANE
@@ -48,7 +53,7 @@ flowchart LR
     MON --> CORE
     PANE --> REPO[(Pilot repos - git read-only)]
     TOOLS --> REPO
-    TOOLS --> GOV
+    TOOLS --> GOV[Human approval gate]
 ```
 
 Trust boundaries are marked by: (1) the operator/API edge, where humans authorize high-risk work; (2) the runtime port, where all agent control is gated; (3) the workspace tool boundary, where paths are contained and writes/commands require approval; (4) the result boundary, where agent output is validated before it can alter task state.
@@ -86,7 +91,10 @@ flowchart TB
     subgraph R[Runtime adapters]
         PORT[RuntimePort ABC]
         HERDR[HerdrAdapter - JSON CLI]
-        MODEL[ModelRuntime - chat completions + tools]
+        MODEL[ModelRuntime - provider transport + tools]
+        PROV[providers - profile and completion clients]
+        CHAT[ChatCompletionClient - OpenAI compatible]
+        OCLI[OpenCodeCliClient - restricted CLI transport]
         TOOL[tools - scoped workspace tool schemas]
         FAKE[FakeRuntime - tests]
         SOCK[HerdrSocketClient - NDJSON]
@@ -125,13 +133,18 @@ flowchart TB
     GOV --> BUS
     PORT --> HERDR
     PORT --> FAKE
+    PORT --> MODEL
+    MODEL --> PROV
+    PROV --> CHAT
+    PROV --> OCLI
+    MODEL --> TOOL
     EVT --> SOCK
     ORCH --> MODELS
     MIG --> MODELS
     ORCH --> FILES
 ```
 
-Layer rules: interfaces never mutate domain state directly; services call `orchestrator` or `event_bus`; all Herdr interaction goes through `RuntimePort`; all socket interaction goes through `EventSourcePort`. Human review calls `evaluation.record_evaluation`, which only reads structured validation evidence, writes `task.validation.evaluation`, emits `TASK_EVALUATED`, and stores a sanitized project memory. Free-form reviewer notes are never copied into memory or events. `selfcheck` is read-only aside from its bounded JSON report under `state/evaluation/`.
+Layer rules: interfaces never mutate domain state directly; services call `orchestrator` or `event_bus`; all Herdr interaction goes through `RuntimePort`; all model calls go through a `CompletionClient` selected by `COS_MODEL_PROFILE`; all socket interaction goes through `EventSourcePort`. Human review calls `evaluation.record_evaluation`, which only reads structured validation evidence, writes `task.validation.evaluation`, emits `TASK_EVALUATED`, and stores a sanitized project memory. Free-form reviewer notes are never copied into memory or events. `selfcheck` is read-only aside from its bounded JSON report under `state/evaluation/`.
 
 ## 4. Task lifecycle
 
@@ -385,6 +398,9 @@ Scopes: `global`, `project`, `operational`, `agent`. `scoped_memory` includes gl
 | Cross-project agent assignment | project ID comparison | rejected before packet creation |
 | Simulated runtime used for UI/dry run | `RuntimePort.persistent_refs = False` | placeholder pane/agent refs stay in memory; agent rows remain attachable to live Herdr |
 | Project registered outside Herdr | no `workspace_id` | `cos project attach` from a managed pane creates the workspace without duplicating the project |
+| Free model selected with a direct chat profile | HTTP `403` from Console inference | Use the `opencode` CLI profile with a full `provider/model` selector |
+| OpenCode CLI missing for a CLI profile | `shutil.which` returns `None` | `cos provider check opencode` fails; install OpenCode or switch to a chat profile |
+| Container inherits a host OpenCode profile | no OpenCode binary in the image | Compose pins `COS_RUNTIME=auto`; use `./app local` for provider-backed runs |
 
 ## 12. Runtime topology
 
@@ -407,6 +423,30 @@ flowchart LR
 
 On Windows the socket path is a named pipe; on Unix a domain socket. Both are opened as normal files with a background line reader. The dashboard binds to `127.0.0.1` by default.
 
+### Provider transports
+
+```mermaid
+flowchart TB
+    SET[COS_MODEL_PROFILE] --> BUILD[build_completion_client]
+    BUILD -->|chat| CHAT[ChatCompletionClient]
+    BUILD -->|opencode-cli| CLI[OpenCodeCliClient]
+    CHAT --> URL[COS_MODEL_BASE_URL]
+    CHAT --> KEY[COS_MODEL_API_KEY]
+    CLI --> BIN[COS_OPENCODE_BIN]
+    CLI --> CFG[state/opencode/opencode.json - all permissions denied]
+    CLI --> RUN[opencode run --format json --archived]
+    RUN --> FREE[free opencode/* models]
+    CLI --> ENV[text JSON tool envelope]
+    ENV --> MR[ModelRuntime]
+    CHAT --> MR
+    MR --> TOOLS[Scoped workspace tools]
+    TOOLS --> GOV[Human approval gate]
+```
+
+`ChatCompletionClient` preserves the original OpenAI-compatible transport, including the no-tools fallback for endpoints that reject function schemas. `OpenCodeCliClient` runs `opencode run --model <full-selector> --format json --title cos-protocol --archived` from `state/opencode/`. Generated configuration denies every OpenCode permission and overrides the `build` agent with `steps: 1`, so OpenCode cannot edit files or run commands. Text envelopes such as `{"tool_calls":[...]}` are converted to OpenAI-style tool calls and pass through the same approval-gated tool loop.
+
+Free-tier Console chat models are only available from inside OpenCode; direct inference returns HTTP `403` even with a key. `COS_MODEL_NAME` must be a full selector such as `opencode/big-pickle`. The container has no OpenCode CLI and Compose pins `COS_RUNTIME=auto`; use `./app local` for provider-backed runs.
+
 ## 13. Decisions and tradeoffs
 
 | Decision | Rationale | Tradeoff |
@@ -416,6 +456,7 @@ On Windows the socket path is a named pipe; on Unix a domain socket. Both are op
 | Per-project specialist instances | Hard context isolation | More panes and agents to manage |
 | JSON files for deliverables | Auditable, language-neutral, no terminal scraping | Agents must follow a strict schema |
 | Herdr behind a port | Testable, swappable, guarded | Adapter must track Herdr CLI changes |
+| Provider profiles behind one `CompletionClient` interface | Free OpenCode models and direct APIs share one approval-gated tool loop | CLI transport parses text envelopes instead of native tool calls |
 | Events as signals only | Survives dropped history | Requires snapshot/reconcile path |
 | Advisory isolation plans | Herdr is not a sandbox | Operators must review mounts and credentials |
 | Project skills in `.opencode/skills` | Agents learn the platform without prompt bloat | Skills must be kept in sync with this design |
@@ -423,7 +464,7 @@ On Windows the socket path is a named pipe; on Unix a domain socket. Both are op
 
 ## 14. Testing strategy
 
-88 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, model runtime selection and inline collection, scoped tool reads, approval-gated writes with diff evidence and resume, rejected-approval reuse, path containment, allowlisted command approvals, background job endpoints, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, evaluation scoring, sanitized learning memory, self-check reporting, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
+95 tests cover: fresh Alembic upgrade, unversioned-database bootstrap, workspace attachment, simulated-runtime ref safety, model runtime selection and inline collection, provider profile selection, OpenCode CLI transport and text tool envelopes, 403 handling for free Console models, scoped tool reads, approval-gated writes with diff evidence and resume, rejected-approval reuse, path containment, allowlisted command approvals, background job endpoints, preparation from Planned, ready-on-create dashboard tasks, simplified console actions, task state machine transitions, full lifecycle, approval gate and human-only decisions, cross-project isolation, invalid result rejection, context leakage, budgets, memory scoping and path safety, validation, isolation plans, scheduler dependencies and capacity, PM decomposition and agent plans, Herdr adapter guards and command shapes, socket request/subscribe/error frames, monitor event translation and recovery, evaluation scoring, sanitized learning memory, self-check reporting, extended API endpoints, dashboard rendering, and the CLI workflow. Live Herdr behavior is intentionally not automated; it is verified from a managed pane using the operations guide.
 
 ## 15. Agent skills
 
@@ -436,8 +477,9 @@ Project-scoped OpenCode skills encode this design for the agents that operate th
 | `cos-governance` | Approvals, budgets, and human decision gates |
 | `cos-herdr-runtime` | Runtime adapter, socket events, monitor, and recovery |
 | `cos-memory-context` | Memory scopes, context packets, and isolation guarantees |
+| `cos-technical-design` | Compact architecture map, provider decision, invariants, change checklist |
 
-Each skill lives in `.opencode/skills/<id>/SKILL.md` and points back to these docs for detail.
+Each skill lives in `.opencode/skills/<id>/SKILL.md` and points back to these docs for detail. The visual index is `docs/04-ecosystem.md`; the live phase checklist is `docs/05-progress.md`.
 
 ## 16. Containerization and launcher
 

@@ -23,6 +23,8 @@ Common recoveries:
 ## Standard workflow
 
 ```powershell
+uv run cos provider use opencode --model opencode/big-pickle   # when COS_RUNTIME=model
+uv run cos provider check opencode
 uv run cos task create PROJECT-0001 "Fix checkout bug" --criteria "Tests pass" --priority high --role developer
 uv run cos pm cycle --project PROJECT-0001
 uv run cos task schedule --project PROJECT-0001 --max-tasks 4
@@ -37,7 +39,7 @@ uv run cos task depend TASK-0004 TASK-0003
 uv run cos task assign TASK-0004 dev-platoric
 ```
 
-`task assign` and `task schedule` require a Herdr pane; `task collect` and `task review` do not.
+`task assign` is Herdr-specific and requires a managed pane. `task schedule` requires either a Herdr pane (`COS_RUNTIME=auto` or `herdr`) or a configured provider profile (`COS_RUNTIME=model`); with the model runtime, Schedule runs the approval-gated tool loop and collects the result automatically. `task collect` and `task review` do not require a pane.
 
 ## PM planning
 
@@ -86,4 +88,4 @@ Rules:
 - Missing or invalid results leave the task in `Running` and emit `RESULT_REJECTED`.
 - Never infer completion from terminal text or agent chat.
 
-See `docs/02-protocol-and-api.md` for the full packet and result schemas.
+See `docs/02-protocol-and-api.md` for the full packet and result schemas, `docs/04-ecosystem.md` for the lifecycle and provider diagrams, and the `cos-technical-design` skill for design invariants.
