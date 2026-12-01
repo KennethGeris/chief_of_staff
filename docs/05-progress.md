@@ -95,7 +95,7 @@ Inside a Herdr pane, additionally confirm:
 
 ## Environment notes
 
-- Working directory: `C:\Users\Kenneth\Code\chief_of_staff`
+- Working directory: repository root; all paths in this document are relative
 - Python 3.12 through `uv`; Windows PowerShell plus Git Bash/WSL launcher aliases
 - Local state: `state/db/cos.db`, `state/memory/`, `state/results/`, `state/opencode/`
 - Sibling pilot repositories `restaurant_management` and `stock_trader` are registered as work directories only
