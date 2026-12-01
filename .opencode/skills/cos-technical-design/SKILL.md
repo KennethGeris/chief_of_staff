@@ -75,6 +75,7 @@ flowchart LR
     SET[COS_MODEL_PROFILE] --> BUILD[build_completion_client]
     BUILD -->|chat| CHAT[ChatCompletionClient]
     BUILD -->|opencode-cli| CLI[OpenCodeCliClient]
+    CLI --> CAT[opencode models catalog]
     CLI --> CFG[state/opencode/opencode.json - all permissions denied]
     CLI --> RUN[opencode run --format json --archived]
     RUN --> FREE[free opencode/* models]
@@ -83,8 +84,11 @@ flowchart LR
     CHAT --> MR
 ```
 
+- Model IDs come from `opencode models`; `provider models --all` bypasses prefix filtering. Free status derives from the `opencode/*` namespace.
 - Free-tier chat models work only through the OpenCode CLI profile. Direct Console inference returns `403`.
 - `provider use` writes only non-secret settings to `.env.local`; API keys stay in the environment.
+- `copilot`, `google`, and `claude` are defined but disabled. Disabled profiles are inspectable but cannot be selected or run.
+- `provider check --probe` performs one live JSON round trip; `--force` is required for a disabled profile.
 - OpenCode is a model transport only. The app owns tools, approvals, and audit.
 - The container has no OpenCode CLI; Compose pins `COS_RUNTIME=auto`. Use `./app local` for provider-backed runs.
 

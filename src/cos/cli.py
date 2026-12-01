@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -23,13 +24,16 @@ from cos.runtime.factory import get_runtime
 from cos.runtime.fake import FakeRuntime
 from cos.runtime.herdr import HerdrAdapter, HerdrContextError, HerdrError
 from cos.runtime.providers import (
-    FREE_OPENCODE_MODELS,
     PROFILES,
     ProviderError,
+    ProviderProfile,
     ProviderTransport,
+    build_completion_client,
     ensure_opencode_config,
+    extract_json_object,
+    get_model_catalog,
     get_profile,
-    list_opencode_models,
+    is_free_opencode_model,
 )
 from cos.runtime.socket_client import HerdrSocketClient
 from cos.services.agent_resume import resume_task, tool_state_for_task
@@ -690,6 +694,59 @@ def eval_task(
     )
 
 
+def _profile_status(profile: ProviderProfile) -> str:
+    return "enabled" if profile.enabled else "disabled"
+
+
+def _default_model_label(profile: ProviderProfile) -> str:
+    if profile.default_model:
+        return profile.default_model
+    if profile.transport == ProviderTransport.OPENCODE_CLI:
+        return "requires --model"
+    return "uses COS_MODEL_NAME"
+
+
+def _probe_profile(
+    settings: Settings, profile: ProviderProfile, model: str, *, force: bool
+) -> tuple[float, int]:
+    effective = settings.model_copy(
+        update={"model_profile": profile.id, "model_name": model}
+    )
+    if profile.transport == ProviderTransport.CHAT:
+        if profile.id == settings.model_profile and settings.model_base_url.strip():
+            effective.model_base_url = settings.model_base_url
+        else:
+            effective.model_base_url = (
+                profile.default_base_url or settings.model_base_url
+            )
+        env_key = os.environ.get(profile.key_env) if profile.key_env else None
+        effective.model_api_key = settings.model_api_key or env_key
+
+    client = build_completion_client(effective, allow_disabled=force)
+    started = time.monotonic()
+    try:
+        completion = client.complete(
+            [
+                {
+                    "role": "system",
+                    "content": "Reply with exactly one JSON object and nothing else.",
+                },
+                {"role": "user", "content": 'Return {"ok": true} as JSON.'},
+            ],
+            tools=None,
+            timeout_ms=settings.agent_timeout_ms,
+        )
+    finally:
+        client.close()
+    elapsed_ms = (time.monotonic() - started) * 1000
+    content = completion.message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ProviderError("probe returned no text content")
+    if extract_json_object(content) is None:
+        raise ProviderError("probe did not return a JSON object")
+    return elapsed_ms, completion.usage
+
+
 @provider_app.command("list")
 def provider_list() -> None:
     """Show built-in model provider profiles."""
@@ -699,10 +756,10 @@ def provider_list() -> None:
             available = (
                 " (available)" if shutil.which("opencode") else " (opencode CLI missing)"
             )
-        model = profile.default_model or "uses COS_MODEL_NAME"
         typer.echo(
-            f"{profile.id}\t{profile.transport.value}\t{model}\t"
-            f"{profile.key_env or '-'}\t{profile.label}{available}"
+            f"{profile.id}\t{_profile_status(profile)}\t{profile.transport.value}\t"
+            f"{_default_model_label(profile)}\t{profile.key_env or '-'}\t"
+            f"{profile.label}{available}"
         )
         if profile.note:
             typer.echo(f"  {profile.note}")
@@ -712,32 +769,43 @@ def provider_list() -> None:
 def provider_models(
     profile_id: str = typer.Argument("opencode"),
     as_json: bool = typer.Option(False, "--json", help="Print a JSON array"),
+    all_models: bool = typer.Option(
+        False, "--all", help="Show the full OpenCode catalog without profile filtering"
+    ),
 ) -> None:
-    """List models for an OpenCode-backed provider profile."""
+    """List discovered models for a provider profile."""
     settings = Settings()
     try:
         profile = get_profile(profile_id)
-        models = list_opencode_models(
-            profile=profile,
-            opencode_bin=settings.opencode_bin,
-            timeout_ms=settings.agent_timeout_ms,
-        )
     except ProviderError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    catalog = get_model_catalog(
+        profile=profile,
+        opencode_bin=settings.opencode_bin,
+        timeout_ms=settings.agent_timeout_ms,
+        all_models=all_models,
+    )
+    if catalog.error:
+        raise typer.BadParameter(catalog.error)
+    models = list(catalog.models)
     if as_json:
         typer.echo(json.dumps(models, indent=2, ensure_ascii=False))
         return
-    if not models:
+    if catalog.source == "none":
         typer.echo(
             "This profile uses direct chat completions; set COS_MODEL_NAME explicitly."
         )
         return
+    if not models:
+        prefixes = ", ".join(profile.model_prefixes) or "none"
+        typer.echo(
+            f"No models matched profile {profile.id!r} (prefix: {prefixes}). "
+            f"Run `cos provider models {profile.id} --all` to inspect the full catalog."
+        )
+        return
     has_free = False
     for model in models:
-        is_free = (
-            model.startswith("opencode/")
-            and model.split("/", 1)[1] in FREE_OPENCODE_MODELS
-        )
+        is_free = is_free_opencode_model(model)
         has_free = has_free or is_free
         typer.echo(f"{'*' if is_free else ' '} {model}")
     if has_free:
@@ -756,11 +824,30 @@ def provider_use(
         profile = get_profile(profile_id)
     except ProviderError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    if not profile.enabled:
+        raise typer.BadParameter(
+            f"profile {profile.id} is disabled; enable it in cos.runtime.providers first"
+        )
     selected_model = model or profile.default_model
     if not selected_model:
         raise typer.BadParameter(
             f"profile {profile.id} requires --model; run `cos provider models {profile.id}`"
         )
+    if profile.transport == ProviderTransport.OPENCODE_CLI:
+        if "/" not in selected_model and profile.model_prefixes:
+            selected_model = f"{profile.model_prefixes[0]}{selected_model}"
+        catalog = get_model_catalog(
+            profile=profile,
+            opencode_bin=settings.opencode_bin,
+            timeout_ms=settings.agent_timeout_ms,
+        )
+        if catalog.error:
+            typer.echo(f"Warning: could not verify models: {catalog.error}")
+        elif catalog.models and selected_model not in catalog.models:
+            typer.echo(
+                f"Warning: {selected_model} is not in the discovered catalog. "
+                f"Run `cos provider models {profile.id} --all` to inspect available IDs."
+            )
     values = {
         "COS_RUNTIME": "model",
         "COS_MODEL_PROFILE": profile.id,
@@ -797,45 +884,119 @@ def provider_use(
 
 
 @provider_app.command("check")
-def provider_check(profile_id: str | None = typer.Argument(None)) -> None:
+def provider_check(
+    profile_id: str | None = typer.Argument(None),
+    probe: bool = typer.Option(
+        False, "--probe", help="Send one small live completion request"
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Allow probing a profile that is disabled"
+    ),
+) -> None:
     """Check local configuration for a provider profile."""
     settings = Settings()
     try:
         profile = get_profile(profile_id or settings.model_profile)
     except ProviderError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    disabled = not profile.enabled
+    if disabled and probe and not force:
+        typer.echo(
+            f"FAIL: profile {profile.id} is disabled; pass --force to probe it anyway"
+        )
+        raise typer.Exit(code=1)
+    failure_label = "DISABLED" if disabled else "FAIL"
+    success_label = "DISABLED" if disabled else "PASS"
+
     if profile.transport == ProviderTransport.OPENCODE_CLI:
         path = ensure_opencode_config(settings)
         if shutil.which(settings.opencode_bin) is None:
             typer.echo("FAIL: OpenCode CLI is not installed or not on PATH")
             raise typer.Exit(code=1)
-        try:
-            models = list_opencode_models(
-                profile=profile,
-                opencode_bin=settings.opencode_bin,
-                timeout_ms=settings.agent_timeout_ms,
-            )
-        except ProviderError as exc:
-            typer.echo(f"FAIL: {exc}")
-            raise typer.Exit(code=1)
-        typer.echo(
-            f"PASS: {profile.id} via {settings.opencode_bin}, {len(models)} model(s), "
-            f"config {path}"
+        catalog = get_model_catalog(
+            profile=profile,
+            opencode_bin=settings.opencode_bin,
+            timeout_ms=settings.agent_timeout_ms,
         )
+        if catalog.error:
+            typer.echo(f"{failure_label}: {catalog.error}")
+            raise typer.Exit(code=1)
+        models = list(catalog.models)
+        if not models:
+            prefixes = ", ".join(profile.model_prefixes) or "none"
+            typer.echo(
+                f"{failure_label}: no models matched profile {profile.id!r} "
+                f"(prefix: {prefixes}); run `cos provider models {profile.id} --all`"
+            )
+            raise typer.Exit(code=1)
+        if settings.model_profile == profile.id and settings.model_name.strip():
+            if settings.model_name not in models:
+                typer.echo(
+                    f"{failure_label}: configured model {settings.model_name} is not "
+                    f"in the discovered catalog; run `cos provider models {profile.id}`"
+                )
+                raise typer.Exit(code=1)
+        model = (
+            settings.model_name
+            if settings.model_profile == profile.id and settings.model_name.strip()
+            else (profile.default_model or models[0])
+        )
+        if probe:
+            try:
+                elapsed_ms, usage = _probe_profile(
+                    settings, profile, model, force=force
+                )
+            except ProviderError as exc:
+                typer.echo(f"FAIL: {exc}")
+                raise typer.Exit(code=1) from exc
+            typer.echo(
+                f"PASS: {profile.id} probe via {model} "
+                f"({elapsed_ms:.0f} ms, {usage} tokens)"
+            )
+            return
+        typer.echo(
+            f"{success_label}: {profile.id} via {settings.opencode_bin}, "
+            f"{len(models)} model(s), config {path}"
+        )
+        if disabled:
+            raise typer.Exit(code=1)
         return
+
+    if profile.id == settings.model_profile and settings.model_base_url.strip():
+        base_url = settings.model_base_url
+    else:
+        base_url = profile.default_base_url or settings.model_base_url
+    model = (
+        settings.model_name
+        if settings.model_profile == profile.id
+        else (profile.default_model or settings.model_name)
+    )
     missing = []
     if profile.key_env and not (
         settings.model_api_key or os.environ.get(profile.key_env)
     ):
         missing.append(profile.key_env)
-    if not settings.model_base_url.strip():
+    if not base_url.strip():
         missing.append("COS_MODEL_BASE_URL")
     if missing:
-        typer.echo(f"FAIL: missing {' and '.join(missing)}")
+        typer.echo(f"{failure_label}: missing {' and '.join(missing)}")
         raise typer.Exit(code=1)
+    if probe:
+        try:
+            elapsed_ms, usage = _probe_profile(settings, profile, model, force=force)
+        except ProviderError as exc:
+            typer.echo(f"FAIL: {exc}")
+            raise typer.Exit(code=1) from exc
+        typer.echo(
+            f"PASS: {profile.id} probe via {model} "
+            f"({elapsed_ms:.0f} ms, {usage} tokens)"
+        )
+        return
     typer.echo(
-        f"PASS: {profile.id} via {settings.model_base_url} with {settings.model_name}"
+        f"{success_label}: {profile.id} via {base_url} with {model}"
     )
+    if disabled:
+        raise typer.Exit(code=1)
 
 
 @app.command("monitor")

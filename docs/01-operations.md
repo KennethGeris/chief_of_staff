@@ -91,23 +91,28 @@ This creates the Herdr workspace, stores its ID and root pane on the existing pr
 
 `cos provider` selects the model transport used by `COS_RUNTIME=model`:
 
-| Profile | Transport | Use for |
-| --- | --- | --- |
-| `opencode` | OpenCode CLI | Free `opencode/*` chat models, no Console key needed |
-| `claude` | OpenCode CLI | Claude models after `opencode auth login anthropic` |
-| `copilot` | OpenCode CLI | GitHub Copilot models after `opencode auth login` |
-| `openai` / `custom` | Chat completions | Direct OpenAI-compatible endpoints |
-| `ollama` | Chat completions | Local Ollama server |
-| `opencode-console` | Chat completions | Paid OpenCode Console inference |
+| Profile | Status | Transport | Use for |
+| --- | --- | --- | --- |
+| `opencode` | enabled | OpenCode CLI | Free `opencode/*` chat models, no Console key needed |
+| `claude` | disabled | OpenCode CLI | Reserved for Claude after `opencode auth login anthropic` |
+| `copilot` | disabled | OpenCode CLI | Reserved for GitHub Copilot after `opencode auth login` |
+| `google` | disabled | OpenCode CLI | Reserved for Google models after `opencode auth login` |
+| `openai` / `custom` | enabled | Chat completions | Direct OpenAI-compatible endpoints |
+| `ollama` | enabled | Chat completions | Local Ollama server |
+| `opencode-console` | enabled | Chat completions | Paid OpenCode Console inference |
 
 ```powershell
 uv run cos provider list
 uv run cos provider models opencode
+uv run cos provider models opencode --all
 uv run cos provider use opencode --model opencode/big-pickle
 uv run cos provider check opencode
+uv run cos provider check opencode --probe
 ```
 
-`provider use` sets `COS_RUNTIME`, `COS_MODEL_PROFILE`, and `COS_MODEL_NAME` in `.env.local`; chat profiles also set `COS_MODEL_BASE_URL`. It never writes API keys. Set `COS_MODEL_API_KEY` yourself for direct chat profiles, and use `opencode auth login` for CLI-backed providers. Free-tier chat models are only available from inside OpenCode; direct Console inference returns HTTP `403` for them. OpenCode runs from `state/opencode/` with every OpenCode permission denied, so the app remains the only tool executor and approval authority.
+`provider use` sets `COS_RUNTIME`, `COS_MODEL_PROFILE`, and `COS_MODEL_NAME` in `.env.local`; chat profiles also set `COS_MODEL_BASE_URL`. It never writes API keys. Set `COS_MODEL_API_KEY` yourself for direct chat profiles, and use `opencode auth login` for CLI-backed providers. `provider models` filters the live `opencode models` catalog by profile prefix; `--all` shows the unfiltered catalog when a prefix does not match. Disabled profiles are inspectable but cannot be selected or run. `provider check --probe` sends one small live JSON request; add `--force` if you deliberately want to probe a disabled profile.
+
+Free-tier chat models are only available from inside OpenCode; direct Console inference returns HTTP `403` for them. OpenCode runs from `state/opencode/` with every OpenCode permission denied, so the app remains the only tool executor and approval authority.
 
 Docker Compose pins `COS_RUNTIME=auto` because the container has no OpenCode CLI. Use `./app local` for host-side provider-backed runs.
 

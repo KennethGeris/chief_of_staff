@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-01
 
-> **Status:** All phases are implemented and committed in local history. The provider layer landed in `c7fe28b`; automated checks pass with **95 tests** (1 warning) and **7/7** self-checks. Docker core/API/dashboard is healthy and the host launcher is configured for the free `opencode/big-pickle` model. No remote is configured. See [`docs/05-progress.md`](./05-progress.md) for the live checklist, [`docs/03-tech-design.md`](./03-tech-design.md) for architecture, and [`docs/04-ecosystem.md`](./04-ecosystem.md) for the visual map.
+> **Status:** All phases are implemented and committed in local history. The provider layer landed in `c7fe28b`; the catalog pass adds model discovery, disabled optional profiles, and opt-in live probes. Automated checks pass with **114 tests** (1 skipped live test, 1 warning) and **7/7** self-checks. Docker core/API/dashboard is healthy and the host launcher is configured for the free `opencode/big-pickle` model. No remote is configured. See [`docs/05-progress.md`](./05-progress.md) for the live checklist, [`docs/03-tech-design.md`](./03-tech-design.md) for architecture, and [`docs/04-ecosystem.md`](./04-ecosystem.md) for the visual map.
 
 ## Environment findings
 

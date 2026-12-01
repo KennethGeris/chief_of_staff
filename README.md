@@ -4,7 +4,7 @@ Local-first orchestration platform for multiple projects, persistent PM agents, 
 
 This app is standalone: no GitHub remote, no push, no CI. Pilot repositories are registered only as work directories; their git state is never modified or published by this app.
 
-> **Status:** All phases are implemented and committed in local history; the provider layer landed in `c7fe28b` and adds free OpenCode CLI transport. Automated checks pass: **95 tests** (1 warning), **7/7** self-checks, and a healthy Docker core/API/dashboard. The host launcher is configured for `opencode/big-pickle`; `TASK-0002` is in `Review` and intentionally awaits a human decision. No remote is configured and pilot repo git state is untouched. See [`docs/05-progress.md`](docs/05-progress.md) for the live checklist, [`docs/03-tech-design.md`](docs/03-tech-design.md) for architecture, and [`docs/04-ecosystem.md`](docs/04-ecosystem.md) for the visual map.
+> **Status:** All phases are implemented and committed in local history; the provider layer landed in `c7fe28b` and adds free OpenCode CLI transport plus catalog-driven model discovery. Automated checks pass: **114 offline tests** (1 live test skipped, 1 warning), **7/7** self-checks, and a healthy Docker core/API/dashboard. The host launcher is configured for `opencode/big-pickle`; `TASK-0002` is in `Review` and intentionally awaits a human decision. `copilot`, `google`, and `claude` profiles are defined but disabled until their auth and model catalogs are verified. No remote is configured and pilot repo git state is untouched. See [`docs/05-progress.md`](docs/05-progress.md) for the live checklist, [`docs/03-tech-design.md`](docs/03-tech-design.md) for architecture, and [`docs/04-ecosystem.md`](docs/04-ecosystem.md) for the visual map.
 
 ## Stack
 
@@ -14,7 +14,7 @@ This app is standalone: no GitHub remote, no push, no CI. Pilot repositories are
 | Persistence | SQLite + Alembic; JSON/Markdown evidence under `state/` |
 | Orchestration | Deterministic services, persistent PM agents, per-project specialists |
 | Runtime | In-app `ModelRuntime` primary; Herdr optional behind `RuntimePort` |
-| Providers | OpenCode CLI, OpenAI-compatible chat, Ollama, Claude/Copilot via OpenCode |
+| Providers | OpenCode CLI free models, OpenAI-compatible chat, Ollama; Claude/Copilot/Google profiles defined but disabled |
 | Safety | Permission rules, human approvals, budgets, scoped tools, validated JSON |
 | Local runtime | Docker Compose or host `uv`; `app.sh` / `app.ps1` launcher |
 
@@ -24,7 +24,7 @@ This app is standalone: no GitHub remote, no push, no CI. Pilot repositories are
 uv sync
 uv run cos init
 uv run cos provider use opencode --model opencode/big-pickle
-uv run cos provider check opencode
+uv run cos provider check opencode --probe
 uv run pytest -q
 uv run cos ui
 ```
@@ -48,18 +48,23 @@ The container persists state in `./state`, mounts pilot repos read-only under `/
 ```powershell
 uv run cos provider list
 uv run cos provider models opencode
+uv run cos provider models opencode --all
 uv run cos provider use opencode --model opencode/big-pickle
 uv run cos provider check opencode
+uv run cos provider check opencode --probe
 ```
 
-| Profile | Transport | Use for |
-| --- | --- | --- |
-| `opencode` | OpenCode CLI | Free `opencode/*` chat models; no Console key |
-| `claude` | OpenCode CLI | Claude through `opencode auth login anthropic` |
-| `copilot` | OpenCode CLI | Copilot through `opencode auth login` |
-| `openai` / `custom` | Chat completions | Direct OpenAI-compatible endpoints |
-| `ollama` | Chat completions | Local Ollama server |
-| `opencode-console` | Chat completions | Paid OpenCode Console inference |
+| Profile | Status | Transport | Use for |
+| --- | --- | --- | --- |
+| `opencode` | enabled | OpenCode CLI | Free `opencode/*` chat models; no Console key |
+| `claude` | disabled | OpenCode CLI | Reserved for `opencode auth login anthropic` |
+| `copilot` | disabled | OpenCode CLI | Reserved for Copilot after `opencode auth login` |
+| `google` | disabled | OpenCode CLI | Reserved for Google models after `opencode auth login` |
+| `openai` / `custom` | enabled | Chat completions | Direct OpenAI-compatible endpoints |
+| `ollama` | enabled | Chat completions | Local Ollama server |
+| `opencode-console` | enabled | Chat completions | Paid OpenCode Console inference |
+
+Model IDs come from `opencode models`; the app does not hardcode the free-model list. `provider models` filters the catalog by the profile prefix, and `--all` shows the unfiltered catalog when a prefix does not match. Disabled profiles remain inspectable but cannot be selected or run. `provider use` validates the selected model when discovery is available and only warns on a mismatch so offline setup still works. `provider check --probe` sends one small live JSON request; add `--force` to probe a disabled profile.
 
 Free-tier Console chat models are only reachable from inside OpenCode; direct inference returns HTTP `403` for them. `cos provider use` writes only `COS_RUNTIME`, `COS_MODEL_PROFILE`, `COS_MODEL_NAME`, and `COS_MODEL_BASE_URL` for chat profiles. It never writes API keys. OpenCode runs from `state/opencode/` with all permissions denied, so the app remains the only tool executor and approval authority.
 
@@ -95,7 +100,8 @@ Run `uv run cos pm cycle --project PROJECT-0001` when you want CLI/API decomposi
 | `uv run cos task schedule` | Run dependency/capacity-aware assignment or the model tool loop |
 | `uv run cos task review` | Human approve/reject with evaluation and learning |
 | `uv run cos selfcheck` | Run 7/7 local integrity checks |
-| `uv run pytest -q` | Run the 95-test automated suite |
+| `uv run pytest -q` | Run the 114-test offline suite |
+| `$env:COS_LIVE_TESTS='1'; uv run pytest -q -m live` | Run the opt-in live provider probe |
 | `uv run cos ui` | Serve the local dashboard at `http://127.0.0.1:8765/ui` |
 | `./app start` / `./app local` | Start the container or host dashboard |
 
@@ -120,9 +126,11 @@ docker-compose.yml                 deterministic container topology
 ## Verification
 
 ```powershell
-uv run pytest -q                       # 95 passed, 1 warning
-uv run cos selfcheck                   # 7/7 local checks
-uv run cos provider check opencode     # free models via OpenCode CLI
+uv run pytest -q                          # 114 passed, 1 skipped, 1 warning
+uv run cos selfcheck                      # 7/7 local checks
+uv run cos provider check opencode        # free models via OpenCode CLI
+uv run cos provider check opencode --probe  # one live JSON round trip
+$env:COS_LIVE_TESTS='1'; uv run pytest -q -m live  # opt-in live provider test
 docker compose config --quiet
 ```
 

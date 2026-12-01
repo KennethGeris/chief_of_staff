@@ -24,22 +24,27 @@ Agent names follow `[a-z][a-z0-9_-]{0,31}`. Herdr states are `idle`, `working`, 
 
 | Command | Purpose |
 | --- | --- |
-| `cos provider list` | Show built-in profiles, transport, default model, and key requirement |
-| `cos provider models opencode` | List models available through an OpenCode-backed profile |
+| `cos provider list` | Show built-in profiles, enabled/disabled state, transport, default model, and key requirement |
+| `cos provider models opencode` | List models discovered through an OpenCode-backed profile |
+| `cos provider models opencode --all` | Show the full OpenCode catalog without profile-prefix filtering |
 | `cos provider use opencode --model opencode/big-pickle` | Write non-secret provider settings to `.env.local` |
 | `cos provider check opencode` | Verify CLI availability, config, and model discovery |
+| `cos provider check opencode --probe` | Send one small live JSON completion; `--force` allows a disabled profile |
 
-`provider use` never writes API keys. Direct chat profiles use `COS_MODEL_API_KEY`; CLI-backed profiles use credentials already connected to OpenCode (`opencode auth login`).
+`provider use` never writes API keys. Direct chat profiles use `COS_MODEL_API_KEY`; CLI-backed profiles use credentials already connected to OpenCode (`opencode auth login`). `provider use` validates the selected model against the discovered catalog when possible and warns rather than blocks when discovery is unavailable. Free-model labeling is derived from the `opencode/*` namespace; the app does not keep a duplicate model list.
 
-| Profile | Transport | Default model | Notes |
-| --- | --- | --- | --- |
-| `custom` | chat | set `COS_MODEL_NAME` | Base URL supplied by `COS_MODEL_BASE_URL` |
-| `openai` | chat | `gpt-4o-mini` | Requires `COS_MODEL_API_KEY` |
-| `ollama` | chat | `qwen2.5-coder` | Local HTTP endpoint, no key required |
-| `opencode-console` | chat | `glm-5.3-flash` | Paid inference; free-tier models are rejected |
-| `opencode` | OpenCode CLI | `opencode/big-pickle` | Free `opencode/*` models, no Console key |
-| `claude` | OpenCode CLI | `anthropic/claude-sonnet-4-5` | Connected through OpenCode auth |
-| `copilot` | OpenCode CLI | `github-copilot/gpt-5.2` | Connected through OpenCode auth; confirm exact ID with `provider models` |
+| Profile | Status | Transport | Default model | Notes |
+| --- | --- | --- | --- | --- |
+| `custom` | enabled | chat | set `COS_MODEL_NAME` | Base URL supplied by `COS_MODEL_BASE_URL` |
+| `openai` | enabled | chat | `gpt-4o-mini` | Requires `COS_MODEL_API_KEY` |
+| `ollama` | enabled | chat | `qwen2.5-coder` | Local HTTP endpoint, no key required |
+| `opencode-console` | enabled | chat | `glm-5.3-flash` | Paid inference; free-tier models are rejected |
+| `opencode` | enabled | OpenCode CLI | `opencode/big-pickle` | Free `opencode/*` models, no Console key |
+| `claude` | disabled | OpenCode CLI | requires `--model` | Reserved for `opencode auth login anthropic`; no `anthropic/*` models are discovered locally |
+| `copilot` | disabled | OpenCode CLI | `github-copilot/gpt-5.3-codex` | Reserved for Copilot after `opencode auth login`; confirm the live catalog with `provider models copilot` |
+| `google` | disabled | OpenCode CLI | `google/gemini-4-argon` | Reserved for Google after `opencode auth login`; confirm the live catalog with `provider models google` |
+
+Disabled profiles remain visible and inspectable through `provider list`, `provider models`, and `provider check`, but `provider use` and runtime client construction reject them. A disabled profile is a product state, not an auth diagnosis: a profile can be enabled and still fail `--probe` because its provider is unauthenticated or the model is unavailable.
 
 | Setting | Purpose |
 | --- | --- |

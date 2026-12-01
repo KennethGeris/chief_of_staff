@@ -32,6 +32,7 @@ class ProviderProfile:
     default_base_url: str | None = None
     key_env: str | None = None
     model_prefixes: tuple[str, ...] = ()
+    enabled: bool = True
     note: str = ""
 
 
@@ -78,39 +79,40 @@ PROFILES: tuple[ProviderProfile, ...] = (
         id="claude",
         label="Claude via OpenCode",
         transport=ProviderTransport.OPENCODE_CLI,
-        default_model="anthropic/claude-sonnet-4-5",
         model_prefixes=("anthropic/",),
-        note="Connect Claude with `opencode auth login anthropic`.",
+        enabled=False,
+        note="Disabled for now. Connect Claude with `opencode auth login anthropic`, then enable this profile and select a discovered model.",
     ),
     ProviderProfile(
         id="copilot",
         label="GitHub Copilot via OpenCode",
         transport=ProviderTransport.OPENCODE_CLI,
-        default_model="github-copilot/gpt-5.2",
+        default_model="github-copilot/gpt-5.3-codex",
         model_prefixes=("github-copilot/", "copilot/"),
-        note="Connect Copilot with `opencode auth login`, then confirm the model ID with `cos provider models copilot`.",
+        enabled=False,
+        note="Disabled for now. Connect Copilot with `opencode auth login`, then enable this profile and confirm the model ID with `cos provider models copilot`.",
+    ),
+    ProviderProfile(
+        id="google",
+        label="Google via OpenCode",
+        transport=ProviderTransport.OPENCODE_CLI,
+        default_model="google/gemini-4-argon",
+        model_prefixes=("google/",),
+        enabled=False,
+        note="Disabled for now. Connect Google with `opencode auth login`, then enable this profile and confirm the model ID with `cos provider models google`.",
     ),
 )
 
 _PROFILE_MAP = {profile.id: profile for profile in PROFILES}
 
-# Free Console chat models. These are reachable from the OpenCode CLI profile,
-# not from direct OpenAI-compatible inference calls.
-FREE_OPENCODE_MODELS = frozenset(
-    {
-        "big-pickle",
-        "tidepool-alpha-free",
-        "seaglass-alpha-free",
-        "iceman-free",
-        "deepseek-v4.1-flash-free",
-        "beam-free",
-        "flint-40b-free",
-        "hy4-flash-free",
-        "mimo-v2.6-flash-free",
-        "nemotron-3.5-lightning-free",
-        "nemotron-3.5-super-vl-free",
-    }
-)
+# The opencode profile is intentionally a free-model profile. Any model in its
+# discovered `opencode/*` namespace is treated as free; the CLI does not expose
+# pricing metadata, so deriving from the namespace avoids a duplicate list.
+_OPENCODE_FREE_PREFIX = "opencode/"
+
+
+def is_free_opencode_model(model: str) -> bool:
+    return model.startswith(_OPENCODE_FREE_PREFIX)
 
 
 def get_profile(profile_id: str) -> ProviderProfile:
@@ -121,10 +123,26 @@ def get_profile(profile_id: str) -> ProviderProfile:
     return profile
 
 
+def require_enabled(profile: ProviderProfile) -> ProviderProfile:
+    if not profile.enabled:
+        raise ProviderError(
+            f"model profile {profile.id!r} is disabled; enable it in "
+            "cos.runtime.providers before selecting or running it"
+        )
+    return profile
+
+
 @dataclass(frozen=True)
 class Completion:
     message: dict[str, Any]
     usage: int = 0
+
+
+@dataclass(frozen=True)
+class ModelCatalog:
+    models: tuple[str, ...] = ()
+    source: str = "none"
+    error: str | None = None
 
 
 class CompletionClient(ABC):
@@ -252,6 +270,21 @@ def ensure_opencode_config(settings: Settings) -> Path:
     return path
 
 
+def extract_json_object(content: str) -> dict[str, Any] | None:
+    raw = content.strip()
+    raw = raw.removeprefix("```json").removeprefix("```")
+    raw = raw.removesuffix("```").strip()
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(raw[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 class OpenCodeCliClient(CompletionClient):
     """Use `opencode run` as a model transport.
 
@@ -327,18 +360,7 @@ class OpenCodeCliClient(CompletionClient):
 
     @staticmethod
     def _extract_json(content: str) -> dict[str, Any] | None:
-        raw = content.strip()
-        raw = raw.removeprefix("```json").removeprefix("```")
-        raw = raw.removesuffix("```").strip()
-        start = raw.find("{")
-        end = raw.rfind("}")
-        if start < 0 or end <= start:
-            return None
-        try:
-            data = json.loads(raw[start : end + 1])
-        except json.JSONDecodeError:
-            return None
-        return data if isinstance(data, dict) else None
+        return extract_json_object(content)
 
     def _parse_response(self, content: str) -> tuple[dict[str, Any], int]:
         data = self._extract_json(content)
@@ -460,10 +482,15 @@ class OpenCodeCliClient(CompletionClient):
         return Completion(message=message, usage=usage or parsed_usage)
 
 
-def build_completion_client(settings: Settings) -> CompletionClient:
+def build_completion_client(
+    settings: Settings, *, allow_disabled: bool = False
+) -> CompletionClient:
     profile = get_profile(settings.model_profile)
+    if not allow_disabled:
+        require_enabled(profile)
     if profile.transport == ProviderTransport.OPENCODE_CLI:
-        return OpenCodeCliClient(settings, prefix=profile.model_prefixes[0] if profile.model_prefixes else "")
+        prefix = profile.model_prefixes[0] if profile.model_prefixes else ""
+        return OpenCodeCliClient(settings, prefix=prefix)
     return ChatCompletionClient(settings)
 
 
@@ -473,6 +500,7 @@ def list_opencode_models(
     opencode_bin: str,
     timeout_ms: int = 120_000,
     runner: Runner | None = None,
+    all_models: bool = False,
 ) -> list[str]:
     if profile.transport != ProviderTransport.OPENCODE_CLI:
         return []
@@ -493,6 +521,29 @@ def list_opencode_models(
         detail = (result.stderr or result.stdout or "").strip()[-400:]
         raise ProviderError(f"opencode models failed: {detail}")
     models = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
-    if profile.model_prefixes:
+    if profile.model_prefixes and not all_models:
         models = [m for m in models if m.startswith(profile.model_prefixes)]
     return sorted(set(models))
+
+
+def get_model_catalog(
+    *,
+    profile: ProviderProfile,
+    opencode_bin: str,
+    timeout_ms: int = 120_000,
+    runner: Runner | None = None,
+    all_models: bool = False,
+) -> ModelCatalog:
+    if profile.transport != ProviderTransport.OPENCODE_CLI:
+        return ModelCatalog(source="none")
+    try:
+        models = list_opencode_models(
+            profile=profile,
+            opencode_bin=opencode_bin,
+            timeout_ms=timeout_ms,
+            runner=runner,
+            all_models=all_models,
+        )
+    except ProviderError as exc:
+        return ModelCatalog(source="opencode-cli", error=str(exc))
+    return ModelCatalog(models=tuple(models), source="opencode-cli")

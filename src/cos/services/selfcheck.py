@@ -120,6 +120,8 @@ def _model_config(settings: Settings) -> str:
     if settings.runtime.strip().lower() != "model":
         return "not selected"
     profile = get_profile(settings.model_profile)
+    if not profile.enabled:
+        raise AssertionError(f"model profile {profile.id} is disabled")
     if not settings.model_name.strip():
         raise AssertionError("COS_MODEL_NAME is empty")
     if profile.transport == ProviderTransport.OPENCODE_CLI:

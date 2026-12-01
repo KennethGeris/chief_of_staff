@@ -10,13 +10,17 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` not started
 
 **Phase 6 — Provider profiles and local model transport**
 
-Goal: run orchestration from the host without Herdr while keeping one approval-gated tool loop for free OpenCode models, direct chat APIs, and Ollama. **Phase 6 is complete and committed** as `c7fe28b`; automated checks pass with **95 tests** (1 warning) and **7/7** self-checks. Docker core/API/dashboard is healthy at `http://127.0.0.1:8765/health`. Live Herdr control and human pilot decisions remain intentionally manual.
+Goal: run orchestration from the host without Herdr while keeping one approval-gated tool loop for free OpenCode models, direct chat APIs, and Ollama. **Phase 6 is complete and committed** as `c7fe28b`; the catalog and disabled-profile pass adds model discovery and opt-in probing. Automated checks pass with **114 tests** (1 skipped live test, 1 warning) and **7/7** self-checks. Docker core/API/dashboard is healthy at `http://127.0.0.1:8765/health`. Live Herdr control and human pilot decisions remain intentionally manual.
 
-- [x] `src/cos/runtime/providers.py` adds `custom`, `openai`, `ollama`, `opencode-console`, `opencode`, `claude`, and `copilot` profiles behind one `CompletionClient` interface
+- [x] `src/cos/runtime/providers.py` adds `custom`, `openai`, `ollama`, `opencode-console`, `opencode`, `claude`, `copilot`, and `google` profiles behind one `CompletionClient` interface
 - [x] `cos provider list`, `cos provider models`, `cos provider use`, and `cos provider check` expose non-secret provider setup
+- [x] Model IDs come from the live `opencode models` catalog; `--all` bypasses profile-prefix filtering
+- [x] Free-model labeling derives from the `opencode/*` namespace instead of a duplicate hardcoded set
+- [x] `copilot`, `google`, and `claude` are defined but disabled; `provider use`, runtime construction, and self-check reject disabled profiles
 - [x] `OpenCodeCliClient` uses `opencode run --model <full-selector> --format json --title cos-protocol --archived` from `state/opencode/`
 - [x] Generated `state/opencode/opencode.json` denies every OpenCode permission and overrides `build` with `steps: 1`
 - [x] Free `opencode/*` models pass `cos provider check opencode`; host config uses `opencode/big-pickle`
+- [x] `cos provider check opencode --probe` performs one live JSON round trip; `$env:COS_LIVE_TESTS='1'; uv run pytest -q -m live` covers the same path in the test suite
 - [x] Direct Console inference for free-tier models is documented as HTTP `403`; CLI transport is the supported path
 - [x] Dashboard Schedule uses a background job and polls `/jobs/{id}` so slow providers do not block the page
 - [x] Docker Compose pins `COS_RUNTIME=auto`; the container has no OpenCode CLI or Herdr socket
@@ -67,10 +71,12 @@ Goal: run orchestration from the host without Herdr while keeping one approval-g
 ## Verification
 
 ```powershell
-uv run pytest -q                       # 95 passed, 1 warning
-uv run cos selfcheck                   # 7/7 local checks
-uv run cos provider check opencode     # 11 free models discovered
-uv run alembic upgrade head            # baseline + agent capacity migration
+uv run pytest -q                          # 114 passed, 1 skipped, 1 warning
+uv run cos selfcheck                      # 7/7 local checks
+uv run cos provider check opencode        # live catalog and prefix match
+uv run cos provider check opencode --probe  # one live JSON round trip
+$env:COS_LIVE_TESTS='1'; uv run pytest -q -m live  # opt-in live provider test
+uv run alembic upgrade head               # baseline + agent capacity migration
 docker compose config --quiet
 ```
 
@@ -101,6 +107,16 @@ Inside a Herdr pane, additionally confirm:
 - Sibling pilot repositories `restaurant_management` and `stock_trader` are registered as work directories only
 
 ## Session log
+
+### 2026-12-01 — Catalog-driven providers and opt-in probes
+
+- Added `enabled` to `ProviderProfile`; `copilot`, `google`, and `claude` are defined but disabled until auth and live catalogs are verified.
+- Added `google` and corrected `copilot` to a model present in the current catalog; `claude` has no default because no `anthropic/*` models are discovered locally.
+- Added `ModelCatalog` and `get_model_catalog`; `provider models --all` exposes the unfiltered OpenCode catalog.
+- Removed the hardcoded free-model set; free status now derives from the `opencode/*` namespace.
+- Added `provider check --probe` for one live JSON round trip, with `--force` required for disabled profiles.
+- Added offline tests for disabled profiles, catalog filtering, prefix normalization, probe success/failure, and model mismatches; added an opt-in `live` pytest marker gated by `COS_LIVE_TESTS=1`.
+- Verified `provider check opencode --probe` against `opencode/big-pickle`; the live catalog rotated during the pass, confirming why discovery must stay dynamic.
 
 ### 2026-12-01 — Documentation consistency pass
 
